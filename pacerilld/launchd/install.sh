@@ -19,5 +19,11 @@ install -o root -g wheel -m 755 "$bin" /usr/local/libexec/pacerill/pacerilld
 install -d -o root -g admin -m 750 /var/log/pacerill
 install -o root -g wheel -m 644 "$here/$label.plist" "$dst"
 launchctl bootout system/$label 2>/dev/null || true
+# bootout returns while the daemon is still removing its pf rules; bootstrapping before it is gone fails with EIO.
+i=0
+while launchctl print system/$label >/dev/null 2>&1 && [ $i -lt 30 ]; do
+  sleep 1
+  i=$((i + 1))
+done
 launchctl bootstrap system "$dst"
 echo "installed; status: /usr/local/libexec/pacerill/pacerilld ctl status"

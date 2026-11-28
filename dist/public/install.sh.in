@@ -116,6 +116,16 @@ echo "Installing... / インストール中..."
 # Reinstalling or upgrading: stop what is running first.
 launchctl bootout "gui/$uid/$UI_LABEL" 2> /dev/null || true
 launchctl bootout "system/$DAEMON_LABEL" 2> /dev/null || true
+# bootout returns while the daemon is still removing its pf rules, and bootstrapping the same
+# label before it is gone fails with "Bootstrap failed: 5: Input/output error".
+i=0
+while launchctl print "system/$DAEMON_LABEL" > /dev/null 2>&1 && [ $i -lt 30 ]; do
+  sleep 1
+  i=$((i + 1))
+done
+launchctl print "system/$DAEMON_LABEL" > /dev/null 2>&1 \
+  && die "The running PaceRill service did not stop. Restart the Mac and run the command again." \
+    "動いている PaceRill のサービスが止まりませんでした。Mac を再起動してから、もう一度実行してください。"
 
 # Root-owned copies: launchd runs the daemon as root, so it must not live in a user-writable tree.
 install -d -o root -g wheel -m 755 "$LIBEXEC"

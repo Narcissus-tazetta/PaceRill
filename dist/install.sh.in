@@ -70,6 +70,12 @@ fi
 
 # 入れ直し: 前のものを消してから(時計は入れ直した時点から数え直す)。
 launchctl bootout system/$LABEL 2>/dev/null || true
+# bootout は終了処理の途中で戻る。消え切る前に同じラベルを bootstrap すると EIO で失敗する。
+i=0
+while launchctl print system/$LABEL >/dev/null 2>&1 && [ $i -lt 30 ]; do
+  sleep 1
+  i=$((i + 1))
+done
 rm -rf "$DIR" "$LOGDIR"
 
 install -d -o root -g wheel -m 755 "$DIR"
