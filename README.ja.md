@@ -1,0 +1,73 @@
+# PaceRill
+
+**大きなアップロード中も、もたつかない。**
+
+[English](README.md) · **日本語**
+
+PaceRill は、大きなアップロード中もダウンロード・Web 表示・アプリ・通話の反応を守る macOS のメニューバーアプリです。ルーターまでの遅れを見て、macOS 内蔵の pf と dummynet で上り(と大きな下り)を回線に必要なぶんだけ絞ります。VPN もプロキシも使わず、どのアプリの通信にも効きます。
+
+公開ページ: https://pacerill.prason.dev/ja/
+
+## インストール
+
+macOS 26 以上が必要です。universal で配布していますが、動作確認は Apple Silicon だけです。
+
+```sh
+sudo sh -c "$(curl -fsSL https://github.com/Narcissus-tazetta/PaceRill/releases/latest/download/install.sh)"
+```
+
+インストーラは入れるものを説明し、入れるかどうかと使用データを送るかどうかを聞きます。入れるもの:
+
+- `/Applications/PaceRill.app`(あなたの持ち物にするので更新にパスワード不要。ログイン時に起動: `~/Library/LaunchAgents/com.pacerill.ui.plist`)
+- 常駐サービス `pacerilld`(`/usr/local/libexec/pacerill/`、root で動く: `/Library/LaunchDaemons/com.pacerill.pacerilld.plist`)
+
+PaceRill は ad-hoc 署名で、公証も受けていません。curl で取得したファイルには quarantine が付かないので、macOS に止められません。
+
+## 使い方
+
+メニューバーのルーターのアイコンでメニューが開きます。
+
+- モード(自動調整・オフ・固定上限)、いまの上限、上り/下り、待機時との遅れの差、直近 5 分のグラフ
+- **使用データを送信**: オン/オフと、最後に送った時刻
+- **アップデートを確認…**: [Sparkle](https://sparkle-project.org) で更新し、毎回 EdDSA 署名を確かめます
+- **PaceRill をアンインストール…**
+
+メニューは Mac の言語に合わせて英語か日本語で表示します。
+
+## 使用データ
+
+インストール時に同意したときだけ送ります。メニューからいつでもオフにできます。
+
+- 1 日 1 回、その日の測定のまとめを送ります: ルーターとプロバイダーの最初の機器までの遅れ、通信量、PaceRill が決めた上限、Wi-Fi のチャンネル・電波の強さ・近くの Wi-Fi の数、上りの多いアプリ名(一般的でないものは記号に置き換え)、電源の状態、機種、macOS のバージョン。
+- 送らないもの: 通信の中身、見たサイト、Wi-Fi の名前、IP アドレス、MAC アドレス。
+- 送信がオンのあいだは、効果を比べるため大きな上りと下りのおよそ 1 割を制御しません。そのあいだはメニューに表示します。オフならすべてを制御します。
+
+## アンインストール
+
+メニューの **PaceRill をアンインストール…** を選ぶか、次を実行します。
+
+```sh
+sudo sh /usr/local/libexec/pacerill/uninstall.sh
+```
+
+## ソースからビルド
+
+Xcode 26 以上と Rust(stable)が要ります。
+
+```sh
+dist/public/build-app.sh            # dist/public/out/PaceRill.app(自動更新なし)
+swift test --package-path pacerill-app
+cargo test -p pacerilld
+```
+
+| フォルダ | 中身 |
+| --- | --- |
+| `pacerilld/` | 常駐サービス(Rust): pf/dummynet の制御、上限の自動調整、観測 |
+| `pacerill-app/` | メニューバーのアプリ(Swift、AppKit) |
+| `dist/public/` | アプリの組み立て、配布 zip、インストーラ、アンインストーラ。リリース手順は [dist/public/README.md](dist/public/README.md) |
+| `worker/` | 使用データを受け取る Cloudflare Worker |
+| `site/` | 公開ページ(SvelteKit) |
+
+## ライセンス
+
+[MIT](LICENSE)。メニューバーのアイコンは Material Symbols の「router」(Apache License 2.0、Google)です。

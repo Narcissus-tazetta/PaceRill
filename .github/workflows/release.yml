@@ -1,0 +1,72 @@
+name: release
+
+on:
+    workflow_dispatch:
+        inputs:
+            version:
+                description: X.Y.Z (needs release-notes/vX.Y.Z.md)
+                required: true
+                type: string
+
+permissions:
+    contents: write
+
+jobs:
+    build-and-publish:
+        runs-on: macos-26
+        steps:
+            - uses: actions/checkout@v4.4.0
+              with:
+                  fetch-depth: 0
+
+            - name: Check release notes
+              run: |
+                  bash dist/public/derive_build_number.sh "${{ inputs.version }}" >/dev/null
+                  test -s "release-notes/v${{ inputs.version }}.md" \
+                    || { echo "release-notes/v${{ inputs.version }}.md is missing" >&2; exit 1; }
+
+            - name: Select Xcode 26.5
+              run: |
+                  sudo xcode-select -s /Applications/Xcode_26.5.app
+                  xcodebuild -version
+                  swift --version
+
+            - name: Add Rust targets
+              run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+            - name: Test
+              run: swift test --package-path pacerill-app --skip testLive
+
+            # The private key also signs the manifest of the daemon inside the app.
+            - name: Build zip and installer
+              env:
+                  SPARKLE_PRIVATE_ED_KEY: ${{ secrets.SPARKLE_PRIVATE_ED_KEY }}
+              run: |
+                  test -n "$SPARKLE_PRIVATE_ED_KEY" || { echo "Missing secret: SPARKLE_PRIVATE_ED_KEY" >&2; exit 1; }
+                  dist/public/package.sh "${{ inputs.version }}"
+
+            - name: Update appcast
+              env:
+                  SPARKLE_PRIVATE_ED_KEY: ${{ secrets.SPARKLE_PRIVATE_ED_KEY }}
+              run: dist/public/update-appcast.sh "${{ inputs.version }}"
+
+            - name: Create release
+              env:
+                  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+              run: |
+                  gh release create "v${{ inputs.version }}" \
+                    "dist/public/out/PaceRill-macos-v${{ inputs.version }}.zip" \
+                    dist/public/out/install.sh \
+                    dist/public/out/uninstall.sh \
+                    --title "v${{ inputs.version }}" \
+                    --notes-file "release-notes/v${{ inputs.version }}.md"
+
+            # Last, so that no client is pointed at an archive that does not exist yet.
+            - name: Commit appcast
+              run: |
+                  git config user.name github-actions
+                  git config user.email github-actions@github.com
+                  git add docs/appcast.xml
+                  git commit -m "chore: update appcast v${{ inputs.version }}"
+                  git pull --rebase origin main
+                  git push origin HEAD:main

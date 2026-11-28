@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.pacerill.pacerilld</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/local/libexec/pacerill/pacerilld</string>
+		<string>run</string>
+		<string>--ctl</string>
+		<string>/var/run/pacerill.sock</string>
+		<string>--ctl-group</string>
+		<string>admin</string>
+		<string>--observe</string>
+		<string>/var/log/pacerill/observations.jsonl</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>ExitTimeOut</key>
+	<integer>10</integer>
+	<key>StandardErrorPath</key>
+	<string>/var/log/pacerill.log</string>
+</dict>
+</plist>

@@ -1,0 +1,19 @@
+name = "pacerill"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+# Preview URLs would serve the same code under extra hostnames.
+preview_urls = false
+
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "pacerill-data"
+
+# New public installs per client address. The limit only slows down mass registration; a real
+# install registers once.
+[[ratelimits]]
+name = "REGISTER_LIMITER"
+namespace_id = "1001"
+
+  [ratelimits.simple]
+  limit = 5
+  period = 60

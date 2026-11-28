@@ -1,0 +1,31 @@
+/target
+__pycache__/
+.DS_Store
+.claude/settings.local.json
+
+# Notes and measurements that stay private
+bench/
+research.md
+research-overview.md
+
+# Observation data and credentials of the Worker
+worker/logs/
+worker/.master-key
+worker/invites.txt
+worker/.dev.vars
+worker/.url
+worker/.env
+worker/.master-key.friends
+worker/.url.friends
+worker/.wrangler/
+worker/node_modules/
+
+# Build output
+.build/
+dist/out/
+dist/public/out/
+site/build/
+site/.svelte-kit/
+site/node_modules/
+*.pem
+naming.md

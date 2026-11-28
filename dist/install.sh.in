@@ -1,0 +1,98 @@
+#!/bin/sh
+# PaceRill 観測版インストーラ。招待コマンド (dist/make-invite.sh が作る) から実行される:
+#   sudo env PACERILL_URL=... PACERILL_ID=... PACERILL_TOKEN=... sh -c "$(curl -fsSL URL/dist/install.sh)"
+set -eu
+
+SHA256="__SHA256__"
+VERSION="__VERSION__"
+LABEL=com.pacerill.observe
+PLIST=/Library/LaunchDaemons/$LABEL.plist
+DIR=/usr/local/libexec/pacerill-observe
+LOGDIR=/var/log/pacerill-observe
+
+die() { echo "" >&2; echo "× $*" >&2; exit 1; }
+
+[ "$(uname -s)" = "Darwin" ] || die "macOS 専用です。"
+[ "$(id -u)" -eq 0 ] || die "sudo をつけて実行してください。"
+: "${PACERILL_URL:?招待コマンドが途中で切れています(PACERILL_URL)}"
+: "${PACERILL_ID:?招待コマンドが途中で切れています(PACERILL_ID)}"
+: "${PACERILL_TOKEN:?招待コマンドが途中で切れています(PACERILL_TOKEN)}"
+major=$(sw_vers -productVersion | cut -d. -f1)
+[ "$major" -ge 26 ] || die "macOS 26 以上が必要です(この Mac は $(sw_vers -productVersion))。"
+
+cat <<'TXT'
+
+━━━ PaceRill 通信観測(約3日) ━━━
+
+この Mac に、ネットワークの状態を観測する小さなプログラムを入れます。
+ ・通信の速度や遅れを変えたり、設定を書き換えたりはしません(観測だけ)。
+ ・約3日後に、集計結果を作者に自動で送り、プログラムとログをすべて削除します。
+   (送れなかったときは最大さらに3日、送れるまで試してから削除します)
+ ・管理者権限で常駐します。システム設定に「バックグラウンドの項目」の通知が出ます。
+ ・CPU は常時 0.3% 前後、メモリは数 MB です。ノートでは電池をわずかに多く使います。
+
+記録する内容
+ ・ルーター等への ping の遅れ、Wi-Fi の状態(チャンネル・電波の強さ・近所の Wi-Fi の数)
+ ・上りの大きな通信中の、アプリ名(一般的なアプリ以外は伏せ字)と通信量
+ ・電源・負荷、機種、macOS のバージョン、記録した時刻
+ ・1.1.1.1:443 へ数秒〜1分おきに接続して閉じる(通信の遅れを測るため)
+記録しない内容
+ ・通信の中身、閲覧したサイト、Wi-Fi の名前(SSID)、IP アドレス、MAC アドレス
+ ・ルーターは「メーカー名の部分」と、元に戻せない ID だけを送ります
+
+途中でやめる:  sudo sh /usr/local/libexec/pacerill-observe/uninstall.sh
+今すぐ送って終える:  sudo /usr/local/libexec/pacerill-observe/pacerilld finish --session /usr/local/libexec/pacerill-observe/session.json
+
+TXT
+printf "続けますか? [y/N] "
+ans=""
+read -r ans < /dev/tty || die "端末から入力を読めませんでした。ターミナルから実行してください。"
+case "$ans" in y|Y|yes|YES) ;; *) echo "中止しました。何も入れていません。"; exit 0 ;; esac
+
+tmp=$(mktemp -d /tmp/pacerill-install.XXXXXX)
+trap 'rm -rf "$tmp"' EXIT
+
+echo "ダウンロード中..."
+curl -fsSL --connect-timeout 20 --max-time 300 "$PACERILL_URL/dist/pacerill-observe-$VERSION.tar.gz" -o "$tmp/pkg.tar.gz" \
+  || die "ダウンロードに失敗しました。ネットワークを確認して、もう一度実行してください。"
+got=$(shasum -a 256 "$tmp/pkg.tar.gz" | cut -d' ' -f1)
+[ "$got" = "$SHA256" ] || die "ダウンロードしたファイルが壊れています(チェックサム不一致)。もう一度実行してください。"
+tar -xzf "$tmp/pkg.tar.gz" -C "$tmp"
+BIN="$tmp/pacerilld"
+[ -x "$BIN" ] || die "パッケージの中身が想定と違います。"
+
+echo "この Mac で観測できるか確認します..."
+rc=0
+"$BIN" doctor --upload-url "$PACERILL_URL" || rc=$?
+if [ "$rc" -eq 2 ]; then
+  die "この Mac では観測できません(上の NG を作者に伝えてください)。何も入れていません。"
+fi
+
+# 入れ直し: 前のものを消してから(時計は入れ直した時点から数え直す)。
+launchctl bootout system/$LABEL 2>/dev/null || true
+rm -rf "$DIR" "$LOGDIR"
+
+install -d -o root -g wheel -m 755 "$DIR"
+install -d -o root -g wheel -m 700 "$LOGDIR"
+install -o root -g wheel -m 755 "$BIN" "$DIR/pacerilld"
+install -o root -g wheel -m 755 "$tmp/uninstall.sh" "$DIR/uninstall.sh"
+"$DIR/pacerilld" init-session --path "$DIR/session.json" --id "$PACERILL_ID" --token "$PACERILL_TOKEN" --url "$PACERILL_URL" ${PACERILL_TIMING_ARGS:-}
+install -o root -g wheel -m 644 "$tmp/com.pacerill.observe.plist" "$PLIST"
+launchctl bootstrap system "$PLIST"
+
+# 起動直後の最初の記録が出るまで待つ。
+i=0
+while [ $i -lt 30 ]; do
+  [ -s "$LOGDIR/observations.jsonl" ] && break
+  sleep 1; i=$((i+1))
+done
+if [ -s "$LOGDIR/observations.jsonl" ] && launchctl print system/$LABEL >/dev/null 2>&1; then
+  echo ""
+  echo "✓ 観測を始めました。あとはそのままで大丈夫です(約3日後に自動で送信・削除されます)。"
+  echo "  スリープ中は観測されないので、普段どおり使ってください。"
+else
+  echo ""
+  echo "× 起動を確認できませんでした。次のコマンドの出力を作者に送ってください:"
+  echo "  sudo cat /var/log/pacerill-observe.log"
+  exit 1
+fi

@@ -1,0 +1,9 @@
+.master-key
+.url
+node_modules
+.wrangler
+.dev.vars
+invites.txt
+.env
+.master-key.friends
+.url.friends

@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.pacerill.observe</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/local/libexec/pacerill-observe/pacerilld</string>
+		<string>run</string>
+		<string>--observe-only</string>
+		<string>--observe</string>
+		<string>/var/log/pacerill-observe/observations.jsonl</string>
+		<string>--ctl</string>
+		<string>/var/run/pacerill-observe.sock</string>
+		<string>--session</string>
+		<string>/usr/local/libexec/pacerill-observe/session.json</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<!-- Restart after a crash, but not after a normal exit: finishing the run and being stopped both
+	     exit with 0, and neither must bring the daemon back. -->
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>ExitTimeOut</key>
+	<integer>10</integer>
+	<!-- The command that unloads this job at the end of a run must outlive the daemon. -->
+	<key>AbandonProcessGroup</key>
+	<true/>
+	<key>StandardErrorPath</key>
+	<string>/var/log/pacerill-observe.log</string>
+</dict>
+</plist>
