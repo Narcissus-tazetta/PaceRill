@@ -10,6 +10,7 @@ on:
 
 permissions:
     contents: write
+    actions: write
 
 jobs:
     build-and-publish:
@@ -70,3 +71,9 @@ jobs:
                   git commit -m "chore: update appcast v${{ inputs.version }}"
                   git pull --rebase origin main
                   git push origin HEAD:main
+
+            # A push made with GITHUB_TOKEN does not trigger other workflows; a dispatch does.
+            - name: Rebuild website
+              env:
+                  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+              run: gh workflow run pages.yml --ref main

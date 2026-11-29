@@ -47,7 +47,7 @@ The app reads its feed from `SUFeedURL` and verifies updates against `SUPublicED
 
 1. Write `release-notes/vX.Y.Z.md`. It becomes the GitHub release body and the text of Sparkle's update dialog.
 2. Run the **release** workflow (Actions → release → Run workflow) with the version.
-3. The workflow tests, builds, signs the appcast, creates the GitHub release with the three files, and then commits `docs/appcast.xml`. The appcast is pushed last so that no client is pointed at an archive that does not exist yet. The appcast commit also rebuilds the website, which shows the latest version.
+3. The workflow tests, builds, signs the appcast, creates the GitHub release with the three files, and then commits `docs/appcast.xml`. The appcast is pushed last so that no client is pointed at an archive that does not exist yet. The workflow then starts the `pages` workflow, which rebuilds the website so that it shows the latest version.
 
 The build number Sparkle compares is derived from the version (`major * 10000 + minor * 100 + patch`, see `derive_build_number.sh`); minor and patch must be 99 or less.
 
