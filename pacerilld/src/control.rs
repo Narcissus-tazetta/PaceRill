@@ -6,6 +6,13 @@ const CUT_OBSERVATION_S: f64 = 2.4;
 const CUT_BACKOFF_S: f64 = 4.0;
 const CUT_RATE_RATIO: f64 = 0.90;
 const CUT_RTT_IMPROVEMENT_MS: f64 = 2.0;
+// A trial's first second still reads the old rate and the old 1 s median.
+const TRIAL_S: f64 = 3.0;
+const TRIAL_READ_S: f64 = 2.0;
+const TRIAL_BEFORE_S: f64 = 6.0;
+const TRIAL_RATE_GAIN: f64 = 1.25;
+// The RTT window still holds a failed trial's queue; cutting on it would punish the old cap.
+const TRIAL_SETTLE_S: f64 = 1.2;
 
 /// Constants follow bench/run.py `adaptgw3`, which converged to the hand-tuned cap at home
 /// (target 3 ms, ×0.85 at most once per second, ×1.04 per 0.2 s tick).
@@ -77,6 +84,18 @@ pub struct Params {
     /// 900 Mbps-capable upload from a 167 Mbps cap to 20 Mbps, and ×1.04 per tick needed ~15 s to
     /// win it back (bench/data/lw_auto.json).
     pub ramp_s: f64,
+    /// Delay that is not ours can hold the cap far below what the link carries: every spike cuts
+    /// it and each cut freezes increases for `CUT_OBSERVATION_S`, so ×1.04 per tick rarely runs
+    /// (19–27 Mbps for a minute on a link doing ~180, bench/data/away/away1/compare1). A trial
+    /// raises the cap for `TRIAL_S` and keeps it only if the rate rose and the delay did not.
+    pub trial_enabled: bool,
+    pub trial_gain: f64,
+    /// Seconds of upload before the first trial and between trials; doubled after each failure.
+    pub trial_interval: f64,
+    pub trial_interval_max: f64,
+    /// Only a cap below this share of the highest rate seen counts as stuck. Near the link's rate
+    /// a trial would just build a queue.
+    pub trial_below_peak: f64,
 }
 
 impl Params {
@@ -87,6 +106,7 @@ impl Params {
     pub fn download() -> Params {
         Params {
             probe_enabled: false,
+            trial_enabled: false,
             ..Params::default()
         }
     }
@@ -120,6 +140,11 @@ impl Default for Params {
             probe_keep: 5,
             idle_after_active: 2.0,
             ramp_s: 2.0,
+            trial_enabled: true,
+            trial_gain: 2.0,
+            trial_interval: 10.0,
+            trial_interval_max: 60.0,
+            trial_below_peak: 0.5,
         }
     }
 }
@@ -164,6 +189,14 @@ pub enum BaseSrc {
     Min,
 }
 
+struct Trial {
+    started: f64,
+    cap_before: f64,
+    tx_before: f64,
+    rtt_before: f64,
+    rtts: Vec<f64>,
+}
+
 pub struct Controller {
     p: Params,
     cap: f64,
@@ -184,6 +217,14 @@ pub struct Controller {
     /// A pause well above the pool, waiting for the next one to agree.
     candidate: Option<(f64, f64)>,
     last_base: Option<f64>,
+    peak_tx: f64,
+    trial: Option<Trial>,
+    trial_wait: f64,
+    /// Start of the upload as trials count it. Unlike `active_since` it survives the dips of a
+    /// pause or a TCP stall, which at a low cap read as inactive every few seconds.
+    uploading_since: Option<f64>,
+    trial_ended: f64,
+    settle_until: f64,
 }
 
 pub struct Decision {
@@ -197,12 +238,20 @@ pub struct Decision {
     pub base_src: BaseSrc,
     /// Pause the upload now and report the signal RTT with `add_probe`.
     pub probe: bool,
+    /// The cap is raised for a trial.
+    pub trial: bool,
 }
 
 impl Controller {
     pub fn new(p: Params) -> Controller {
         Controller {
             cap: p.cap_max_bps,
+            peak_tx: 0.0,
+            trial: None,
+            trial_wait: p.trial_interval,
+            uploading_since: None,
+            trial_ended: f64::NEG_INFINITY,
+            settle_until: f64::NEG_INFINITY,
             p,
             last_dec: f64::NEG_INFINITY,
             cut_observation: None,
@@ -278,8 +327,32 @@ impl Controller {
         c
     }
 
+    /// The cap the link was last held to; a trial's raised cap is not yet learned.
     pub fn cap(&self) -> f64 {
-        self.cap
+        self.trial.as_ref().map_or(self.cap, |t| t.cap_before)
+    }
+
+    pub fn peak_tx(&self) -> f64 {
+        self.peak_tx
+    }
+
+    /// A restart on the same link keeps the highest rate seen: under a low carried cap it could
+    /// not be observed again, and no trial would ever start.
+    pub fn set_peak_tx(&mut self, bps: f64) {
+        self.peak_tx = bps;
+    }
+
+    pub fn set_trial_enabled(&mut self, on: bool) {
+        self.p.trial_enabled = on;
+        if !on {
+            self.abort_trial();
+        }
+    }
+
+    fn abort_trial(&mut self) {
+        if let Some(trial) = self.trial.take() {
+            self.cap = trial.cap_before;
+        }
     }
 
     pub fn set_target_ms(&mut self, ms: f64) {
@@ -291,6 +364,7 @@ impl Controller {
     }
 
     pub fn reset_cut_feedback(&mut self) {
+        self.abort_trial();
         self.cut_observation = None;
         self.cut_backoff_until = f64::NEG_INFINITY;
     }
@@ -316,7 +390,13 @@ impl Controller {
         // (sim.rs C).
         let binding = i.tx_bps >= p.saturated * self.cap;
         let ours = i.tx_bps > p.active_min_bps && i.tx_bps > p.ack_ratio * i.rx_bps;
-        let active = ours || binding;
+        // At the floor a trial's first ticks still read under `active_min_bps` and under the raised
+        // cap, though the upload goes on.
+        let in_trial = self
+            .trial
+            .as_ref()
+            .is_some_and(|t| i.tx_bps >= p.saturated * t.cap_before);
+        let active = ours || binding || in_trial;
         if active {
             self.last_active = i.t;
         }
@@ -398,7 +478,46 @@ impl Controller {
         } else {
             0
         };
-        let action = if q > margin && ours {
+        if ours {
+            self.peak_tx = self.peak_tx.max(i.tx_bps);
+        }
+        if !active {
+            if let Some(trial) = self.trial.take() {
+                self.cap = trial.cap_before;
+                self.trial_ended = i.t;
+            }
+            if i.t - self.last_active > p.idle_after_active {
+                self.trial_wait = p.trial_interval;
+                self.uploading_since = None;
+            }
+        } else if self.uploading_since.is_none() {
+            self.uploading_since = Some(i.t);
+        }
+        if let Some(trial) = &mut self.trial {
+            let elapsed = i.t - trial.started;
+            if elapsed > TRIAL_S - TRIAL_READ_S {
+                trial.rtts.push(i.rtt_ms);
+            }
+        }
+        if let Some(mut trial) = self.trial.take_if(|trial| i.t - trial.started >= TRIAL_S) {
+            let passed = i.tx_bps >= TRIAL_RATE_GAIN * trial.tx_before
+                && median(&mut trial.rtts) <= trial.rtt_before + p.target_ms;
+            if passed {
+                self.trial_wait = p.trial_interval;
+            } else {
+                self.cap = trial.cap_before;
+                self.trial_wait = (2.0 * self.trial_wait).min(p.trial_interval_max);
+                self.settle_until = i.t + TRIAL_SETTLE_S;
+            }
+            self.trial_ended = i.t;
+            self.over = 0;
+            self.stuck = 0;
+        }
+        // Delay during a trial is what it measures, and just after a failed one it is left over.
+        let holding = self.trial.is_some() || i.t < self.settle_until;
+        let action = if holding {
+            Action::Hold
+        } else if q > margin && ours {
             if self.over >= p.over_ticks
                 && i.t - self.last_dec >= p.dec_interval
                 && self.cut_observation.is_none()
@@ -438,8 +557,41 @@ impl Controller {
         } else {
             Action::Hold
         };
+        if p.trial_enabled
+            && !holding
+            && binding
+            && i.tx_bps > p.ack_ratio * i.rx_bps
+            && self.cap < p.trial_below_peak * self.peak_tx
+            // At the floor the rate is below `active_min_bps`, where nothing cuts any more.
+            && (i.t - self.last_dec < p.trial_interval
+                || self.cap * p.saturated < p.active_min_bps)
+            && self
+                .uploading_since
+                .is_some_and(|s| i.t - s.max(self.trial_ended) >= self.trial_wait)
+        {
+            let mut before: Vec<f64> = self
+                .hist
+                .iter()
+                .filter(|&&(t, _)| i.t - t <= TRIAL_BEFORE_S)
+                .map(|&(_, r)| r)
+                .collect();
+            self.trial = Some(Trial {
+                started: i.t,
+                cap_before: self.cap,
+                tx_before: i.tx_bps,
+                rtt_before: median(&mut before),
+                rtts: Vec::new(),
+            });
+            // The raise would read as the cut having made things worse.
+            self.cut_observation = None;
+            self.cap = (self.cap * p.trial_gain).min(p.cap_max_bps);
+        }
         let probe = match self.active_since {
-            Some(since) if p.probe_enabled && i.t - self.last_probe >= p.probe_min_gap => {
+            Some(since)
+                if p.probe_enabled
+                    && self.trial.is_none()
+                    && i.t - self.last_probe >= p.probe_min_gap =>
+            {
                 let due = if self.last_probe < since {
                     i.t - since >= p.probe_first
                 } else {
@@ -472,8 +624,14 @@ impl Controller {
             },
             base_src,
             probe,
+            trial: self.trial.is_some(),
         }
     }
+}
+
+fn median(v: &mut [f64]) -> f64 {
+    v.sort_by(|a, b| a.total_cmp(b));
+    v[v.len() / 2]
 }
 
 #[cfg(test)]
@@ -834,5 +992,122 @@ mod tests {
         c.add_probe(next.unwrap(), 3.5, true);
         let d = c.step(&input(t, 6.0, 0.88 * c.cap() / 1e6, 4.0));
         assert!((d.base_ms - 3.4).abs() < 1e-9);
+    }
+
+    /// An upload under a carried cap of 60 Mbps on a link seen at 1000, with 0.4 s of someone
+    /// else's delay every 2 s, until a trial starts. Returns the time and the cap before it.
+    fn stuck_until_trial(c: &mut Controller, from: f64) -> (f64, f64) {
+        for k in 0..400 {
+            let t = from + k as f64 * 0.2;
+            let tx = 0.9 * c.cap() / 1e6;
+            let rtt = if k % 10 < 2 { 30.0 } else { 3.0 };
+            let d = c.step(&input(t, rtt, tx, 1.0));
+            if d.trial {
+                return (t, d.cap_bps / 2.0);
+            }
+        }
+        panic!("no trial");
+    }
+
+    fn stuck_controller(p: Params) -> (Controller, f64) {
+        let mut c = Controller::with_cap(p, 60e6);
+        c.set_peak_tx(1000e6);
+        let t = quiet_idle(&mut c);
+        (c, t)
+    }
+
+    /// 3 s of a trial at a steady `rtt_ms` with the upload at `tx_mbps`; the last decision.
+    fn run_trial(c: &mut Controller, start: f64, rtt_ms: f64, tx_mbps: f64) -> Decision {
+        for k in 1..15 {
+            let d = c.step(&input(start + k as f64 * 0.2, rtt_ms, tx_mbps, 1.0));
+            assert_eq!(d.action, Action::Hold);
+            assert!(d.trial && !d.probe);
+        }
+        c.step(&input(start + 3.01, rtt_ms, tx_mbps, 1.0))
+    }
+
+    #[test]
+    fn trial_keeps_a_higher_cap_that_adds_no_delay() {
+        let (mut c, t) = stuck_controller(Params::default());
+        let (start, before) = stuck_until_trial(&mut c, t);
+        assert_eq!(c.cap(), before, "a trial's cap is not learned yet");
+        let d = run_trial(&mut c, start, 3.0, 1.8 * before / 1e6);
+        assert!(!d.trial);
+        assert!(d.cap_bps >= 2.0 * before);
+    }
+
+    #[test]
+    fn trial_that_adds_delay_is_undone_and_the_next_waits_longer() {
+        let (mut c, t) = stuck_controller(Params::default());
+        let (start, before) = stuck_until_trial(&mut c, t);
+        let d = run_trial(&mut c, start, 30.0, 1.8 * before / 1e6);
+        assert!(!d.trial);
+        assert_eq!(d.cap_bps, before);
+        let (next, _) = stuck_until_trial(&mut c, start + 3.2);
+        assert!(next - start >= 23.0, "next trial after {}", next - start);
+    }
+
+    #[test]
+    fn trial_without_more_throughput_is_undone() {
+        let (mut c, t) = stuck_controller(Params::default());
+        let (start, before) = stuck_until_trial(&mut c, t);
+        let d = run_trial(&mut c, start, 3.0, 0.9 * before / 1e6);
+        assert_eq!(d.cap_bps, before);
+    }
+
+    /// At the floor the upload stays under `active_min_bps`, so nothing cuts it any more; a
+    /// trial must still start and run.
+    #[test]
+    fn trial_starts_and_runs_at_the_floor() {
+        let mut c = Controller::with_cap(Params::default(), 10e6);
+        c.set_peak_tx(180e6);
+        let t = quiet_idle(&mut c);
+        let start = (0..100)
+            .map(|k| t + k as f64 * 0.2)
+            .find(|&tk| c.step(&input(tk, 30.0, 9.0, 1.0)).trial)
+            .expect("no trial");
+        let d = c.step(&input(start + 0.2, 3.0, 9.0, 1.0));
+        assert!(d.trial);
+        assert!((d.cap_bps - 20e6).abs() < 1.0);
+    }
+
+    /// Pauses and TCP stalls dip the 1 s rate for a tick; trials must not start counting again.
+    #[test]
+    fn short_dips_do_not_postpone_a_trial() {
+        let (mut c, t) = stuck_controller(Params::default());
+        let started = (0..100).any(|k| {
+            let tx = if k % 25 == 24 {
+                0.5
+            } else {
+                0.9 * c.cap() / 1e6
+            };
+            let rtt = if k % 10 < 2 { 30.0 } else { 3.0 };
+            c.step(&input(t + k as f64 * 0.2, rtt, tx, 1.0)).trial
+        });
+        assert!(started);
+    }
+
+    #[test]
+    fn trial_ends_when_the_upload_stops() {
+        let (mut c, t) = stuck_controller(Params::default());
+        let (start, before) = stuck_until_trial(&mut c, t);
+        let d = c.step(&input(start + 0.2, 3.0, 0.5, 0.5));
+        assert!(!d.trial);
+        assert_eq!(d.cap_bps, before);
+    }
+
+    #[test]
+    fn no_trial_near_the_highest_rate_seen_or_for_downloads() {
+        for (p, peak) in [(Params::default(), 100e6), (Params::download(), 180e6)] {
+            let mut c = Controller::with_cap(p, 60e6);
+            c.set_peak_tx(peak);
+            let t = quiet_idle(&mut c);
+            for k in 0..400 {
+                let rtt = if k % 10 < 2 { 30.0 } else { 3.0 };
+                let tx = 0.9 * c.cap() / 1e6;
+                let d = c.step(&input(t + k as f64 * 0.2, rtt, tx, 1.0));
+                assert!(!d.trial);
+            }
+        }
     }
 }

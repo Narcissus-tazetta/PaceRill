@@ -53,7 +53,7 @@ const USAGE: &str = "usage:
   sudo pacerilld finish --session PATH [--discard]
   pacerilld export --log PATH --out FILE --id ID --salt SALT
   sudo pacerilld init-session --path PATH --id ID --token TOKEN --url URL
-  pacerilld ctl [--ctl PATH] status | dn | mode auto | mode off | mode fixed <Mbps> | hop auto|off|<IPv6> | queue <KB> | target <ms> | noerror on|off | raw | probe <ms> [Mbps] | lastprobe | autoprobe on|off | down auto|off|fixed <Mbps> | down target <ms> | report on|off";
+  pacerilld ctl [--ctl PATH] status | dn | mode auto | mode off | mode fixed <Mbps> | hop auto|off|<IPv6> | queue <KB> | target <ms> | noerror on|off | raw | probe <ms> [Mbps] | lastprobe | autoprobe on|off | trial on|off | down auto|off|fixed <Mbps> | down target <ms> | report on|off";
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case", tag = "mode", content = "mbps")]
@@ -140,6 +140,8 @@ struct Status {
     action: Option<Action>,
     cut_feedback: Option<CutFeedback>,
     base_src: Option<BaseSrc>,
+    /// The upload cap is raised to see whether the delay is ours (`Params::trial_enabled`).
+    trial: bool,
     /// The upload was paused on this tick (auto or `ctl probe`).
     paused: bool,
     /// Median signal RTT of a pause that finished on this tick.
@@ -218,6 +220,8 @@ struct Shared {
     probe_ms: Option<(u64, f64)>,
     /// Auto mode pauses by itself (Params::probe_enabled), switchable for benchmarking.
     autoprobe: bool,
+    /// Auto mode tries a higher upload cap when stuck low, switchable for benchmarking.
+    trial: bool,
     last_probe: Option<Probe>,
     safety_off: Option<String>,
     reporter: Option<Arc<Reporter>>,
@@ -534,6 +538,7 @@ fn run(args: &[String]) -> io::Result<()> {
         status: None,
         probe_ms: None,
         autoprobe: Params::default().probe_enabled,
+        trial: Params::default().trial_enabled,
         last_probe: None,
         safety_off,
         reporter,
@@ -629,8 +634,8 @@ struct Link {
     search: Option<Receiver<io::Result<Option<Ipv6Addr>>>>,
 }
 
-/// Caps learned per network (upload, download), kept while the daemon runs.
-type Learned = HashMap<String, (f64, f64)>;
+/// Per network, kept while the daemon runs: upload cap, download cap, highest upload rate seen.
+type Learned = HashMap<String, (f64, f64, f64)>;
 
 impl Link {
     fn new(route: Route, hop_sel: HopSel, learned: &Learned) -> io::Result<Link> {
@@ -656,27 +661,30 @@ impl Link {
         link.set_hop(hop_sel)?;
         // After the hop search the gateway has been pinged, so its ARP entry exists.
         link.key = net::network_key(&link.route);
-        if let Some(&(up, down)) = learned.get(&link.key) {
+        if let Some(&(up, down, peak)) = learned.get(&link.key) {
             eprintln!(
                 "pacerilld: known network, starting from caps {:.0} / {:.0} Mbps",
                 up / 1e6,
                 down / 1e6
             );
             link.ctrl = Controller::with_cap(Params::default(), up);
+            link.ctrl.set_peak_tx(peak);
             link.down = Controller::with_cap(Params::download(), down);
         }
         Ok(link)
     }
 
-    fn learned(&self) -> (f64, f64) {
-        (self.ctrl.cap(), self.down.cap())
+    fn learned(&self) -> (f64, f64, f64) {
+        (self.ctrl.cap(), self.down.cap(), self.ctrl.peak_tx())
     }
 
     /// A new signal has its own baseline, so the controllers start over, but the caps describe the
     /// link and are kept: the ISP hop stopping to answer for a moment used to throw away the cap
     /// (twice, gateway and back) about 7 times a day at home.
     fn restart_controllers(&mut self) {
+        let peak = self.ctrl.peak_tx();
         self.ctrl = Controller::with_cap(Params::default(), self.ctrl.cap());
+        self.ctrl.set_peak_tx(peak);
         self.down = Controller::with_cap(Params::download(), self.down.cap());
     }
 
@@ -1074,7 +1082,17 @@ fn main_loop(
             last_signal = signal;
         }
 
-        let (mode, down_mode, down_target_ms, queue_kb, target_ms, noerror, pipe_only, autoprobe) = {
+        let (
+            mode,
+            down_mode,
+            down_target_ms,
+            queue_kb,
+            target_ms,
+            noerror,
+            pipe_only,
+            autoprobe,
+            trial,
+        ) = {
             let s = shared.lock().unwrap();
             (
                 s.mode,
@@ -1085,6 +1103,7 @@ fn main_loop(
                 s.noerror,
                 s.pipe_only,
                 s.autoprobe,
+                s.trial,
             )
         };
         let (safety_off, report) = {
@@ -1110,6 +1129,7 @@ fn main_loop(
         // What the shaper does on this tick; `mode` stays what was asked for, in status too.
         let eff = if holdout_up { Mode::Off } else { mode };
         link.ctrl.set_probe_enabled(autoprobe);
+        link.ctrl.set_trial_enabled(trial);
         shaper.set_queue_kb(queue_kb);
         shaper.set_pipe_only(pipe_only);
         shaper.set_noerror(noerror);
@@ -1147,6 +1167,7 @@ fn main_loop(
             action: None,
             cut_feedback: None,
             base_src: None,
+            trial: false,
             paused: false,
             probe_rtt_ms: None,
             probe_drained: None,
@@ -1253,6 +1274,7 @@ fn main_loop(
                         st.cut_feedback = d.cut_feedback;
                         st.base_src = Some(d.base_src);
                         auto_probe = d.probe;
+                        st.trial = d.trial;
                         d.cap_bps
                     }
                     (None, _) => link.ctrl.cap(),
@@ -1536,6 +1558,11 @@ fn handle_ctl(conn: UnixStream, shared: &Mutex<Shared>) -> io::Result<()> {
         ["autoprobe", v @ ("on" | "off")] => {
             shared.lock().unwrap().autoprobe = *v == "on";
             eprintln!("pacerilld: autoprobe {v}");
+            r#"{"ok":true}"#.to_string()
+        }
+        ["trial", v @ ("on" | "off")] => {
+            shared.lock().unwrap().trial = *v == "on";
+            eprintln!("pacerilld: trial {v}");
             r#"{"ok":true}"#.to_string()
         }
         ["lastprobe"] => serde_json::to_string(&shared.lock().unwrap().last_probe)?,

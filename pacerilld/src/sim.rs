@@ -49,10 +49,12 @@ impl Rng {
     }
 }
 
-/// What the world does at time t: true base RTT (ms), whether a bulk upload wants to send,
-/// download rate (Mbps) and the extra delay that download puts on the path (ms).
+/// What the world does at time t: true base RTT (ms), the bottleneck's rate (Mbps), whether a
+/// bulk upload wants to send, download rate (Mbps) and the extra delay that download or anyone
+/// else puts on the path (ms).
 struct World {
     base: f64,
+    link: f64,
     upload: bool,
     down: f64,
     down_delay: f64,
@@ -63,9 +65,12 @@ struct Row {
     cap: f64,
     tx: f64,
     excess: f64,
+    /// The part of `excess` our upload causes.
+    own: f64,
     base_est: f64,
     margin: f64,
     probe: bool,
+    trial: bool,
 }
 
 fn simulate(dur: f64, world: impl Fn(f64) -> World) -> Vec<Row> {
@@ -73,30 +78,39 @@ fn simulate(dur: f64, world: impl Fn(f64) -> World) -> Vec<Row> {
 }
 
 fn simulate_with(params: Params, dur: f64, world: impl Fn(f64) -> World) -> Vec<Row> {
+    simulate_seeded(params, 1, dur, world)
+}
+
+fn simulate_seeded(params: Params, seed: u64, dur: f64, world: impl Fn(f64) -> World) -> Vec<Row> {
     let mut c = Controller::new(params);
-    let mut rng = Rng(1);
+    let mut rng = Rng(seed);
     let (mut txs, mut rtts) = (Vec::new(), Vec::new());
     let mut rows = Vec::new();
     let mut t = 0.0;
     let mut pending: Option<f64> = None;
+    // The decision's cap, which a trial raises above the learned `Controller::cap`.
+    let mut applied = c.cap();
     while t < dur {
         let w = world(t);
         if let Some(pt) = pending.take() {
             c.add_probe(pt, w.base + 0.4 + 0.4 * rng.gauss(), true);
         }
-        let cap = c.cap() / 1e6;
+        let cap = applied / 1e6;
         let paused = rows.last().is_some_and(|r: &Row| r.probe);
         let tx_now = if !w.upload {
             0.3
         } else if paused {
             0.0
         } else {
-            (0.9 * cap).min(LINK_MBPS)
+            (0.9 * cap).min(w.link)
         };
-        let rtt_now = w.base
-            + queue_ms(tx_now) * if w.upload { 1.0 } else { 0.0 }
-            + w.down_delay
-            + 0.3 * rng.gauss();
+        // The curve is stretched to the link's rate: a slow link queues at a lower rate.
+        let own = if w.upload {
+            queue_ms(tx_now * LINK_MBPS / w.link)
+        } else {
+            0.0
+        };
+        let rtt_now = w.base + own + w.down_delay + 0.3 * rng.gauss();
         txs.push(tx_now);
         rtts.push(rtt_now);
         let n = txs.len().min(5);
@@ -111,14 +125,17 @@ fn simulate_with(params: Params, dur: f64, world: impl Fn(f64) -> World) -> Vec<
             tx_bps: (tx + 0.025 * w.down) * 1e6,
             rx_bps: (w.down + 0.03 * tx) * 1e6,
         });
+        applied = d.cap_bps;
         rows.push(Row {
             t,
             cap: d.cap_bps / 1e6,
             tx: tx_now,
             excess: rtt_now - w.base,
+            own,
             base_est: d.base_ms,
             margin: d.margin_ms,
             probe: d.probe,
+            trial: d.trial,
         });
         if d.probe {
             pending = Some(t);
@@ -152,6 +169,7 @@ const IDLE: f64 = 3.3;
 fn plain(t: f64, up_from: f64) -> World {
     World {
         base: IDLE,
+        link: LINK_MBPS,
         upload: t >= up_from,
         down: 0.0,
         down_delay: 0.0,
@@ -281,6 +299,146 @@ fn sim_stuck() {
                 up_rows.iter().map(|r| r.tx).sum::<f64>() / n,
                 up_rows.iter().map(|r| r.excess).sum::<f64>() / n,
                 after.iter().map(|r| r.excess).sum::<f64>() / after.len() as f64,
+            );
+        }
+    }
+}
+
+/// Someone else's delay: from `from` on, a burst of `ms` for `len` seconds once per `every`
+/// seconds, at a place in the slot that moves from slot to slot.
+fn bursts(t: f64, from: f64, every: f64, len: f64, ms: f64) -> f64 {
+    if t < from {
+        return 0.0;
+    }
+    let slot = (t / every).floor();
+    let place = (slot * 0.618_034).fract() * (every - len);
+    if (place..place + len).contains(&(t - slot * every)) {
+        ms
+    } else {
+        0.0
+    }
+}
+
+/// Trials of a higher cap, on and off: links where delay that is not ours pins the cap, and links
+/// where the low cap is right (a trial only adds delay there). 60 s idle, 60 s of calm upload, then
+/// 10 min of the condition; medians over 5 noise seeds.
+#[test]
+#[ignore]
+fn sim_trial() {
+    type Scenario = (&'static str, fn(f64) -> World);
+    const AT: f64 = 120.0;
+    let scenarios: [Scenario; 11] = [
+        ("A steady", |t| plain(t, 60.0)),
+        ("G rough 60 s, then mild bursts", |t| World {
+            down_delay: if t < AT + 60.0 {
+                bursts(t, AT, 2.0, 1.0, 30.0)
+            } else {
+                bursts(t, AT, 4.0, 0.8, 9.0)
+            },
+            ..plain(t, 60.0)
+        }),
+        ("H bursts 1 s / 3 s, 10 ms", |t| World {
+            down_delay: bursts(t, AT, 3.0, 1.0, 10.0),
+            ..plain(t, 60.0)
+        }),
+        ("H2 bursts 1 s / 5 s, 20 ms", |t| World {
+            down_delay: bursts(t, AT, 5.0, 1.0, 20.0),
+            ..plain(t, 60.0)
+        }),
+        // The next four pin the cap far below the link, as seen away from home.
+        ("P1 bursts 1.4 s / 2 s, 12 ms", |t| World {
+            down_delay: bursts(t, AT, 2.0, 1.4, 12.0),
+            ..plain(t, 60.0)
+        }),
+        ("P2 bursts 1.12 s / 1.6 s, 12 ms", |t| World {
+            down_delay: bursts(t, AT, 1.6, 1.12, 12.0),
+            ..plain(t, 60.0)
+        }),
+        ("P3 bursts 0.84 s / 1.2 s, 12 ms", |t| World {
+            down_delay: bursts(t, AT, 1.2, 0.84, 12.0),
+            ..plain(t, 60.0)
+        }),
+        ("P4 2 min of P1, then calm", |t| World {
+            down_delay: if t < AT + 120.0 {
+                bursts(t, AT, 2.0, 1.4, 12.0)
+            } else {
+                bursts(t, AT, 4.0, 0.8, 9.0)
+            },
+            ..plain(t, 60.0)
+        }),
+        ("I link drops to 25 Mbps", |t| World {
+            link: if t >= AT { 25.0 } else { LINK_MBPS },
+            ..plain(t, 60.0)
+        }),
+        ("I2 25 Mbps for 2 min", |t| World {
+            link: if (AT..AT + 120.0).contains(&t) {
+                25.0
+            } else {
+                LINK_MBPS
+            },
+            ..plain(t, 60.0)
+        }),
+        ("I3 60 Mbps", |t| World {
+            link: if t >= AT { 60.0 } else { LINK_MBPS },
+            ..plain(t, 60.0)
+        }),
+    ];
+    println!(
+        "{:32} {:>5} {:>8} {:>9} {:>9} {:>9} {:>9} {:>7} {:>8}",
+        "scenario",
+        "trial",
+        "tx_mbps",
+        "excess_md",
+        "own_mean",
+        "own_p95",
+        "own_p99",
+        "trials",
+        "in_trial%"
+    );
+    for (name, world) in scenarios {
+        for on in [false, true] {
+            let mut cols: Vec<[f64; 7]> = (1..=5)
+                .map(|seed| {
+                    let params = Params {
+                        trial_enabled: on,
+                        ..Params::default()
+                    };
+                    let rows = simulate_seeded(params, seed, 720.0, world);
+                    let w: Vec<&Row> = rows.iter().filter(|r| r.t >= AT).collect();
+                    let n = w.len() as f64;
+                    let q = |f: fn(&Row) -> f64, at: f64| {
+                        let mut v: Vec<f64> = w.iter().map(|r| f(r)).collect();
+                        v.sort_by(|a, b| a.total_cmp(b));
+                        v[((v.len() - 1) as f64 * at) as usize]
+                    };
+                    [
+                        w.iter().map(|r| r.tx).sum::<f64>() / n,
+                        q(|r| r.excess, 0.5),
+                        w.iter().map(|r| r.own).sum::<f64>() / n,
+                        q(|r| r.own, 0.95),
+                        q(|r| r.own, 0.99),
+                        w.windows(2).filter(|p| !p[0].trial && p[1].trial).count() as f64,
+                        100.0 * w.iter().filter(|r| r.trial).count() as f64 / n,
+                    ]
+                })
+                .collect();
+            let med: Vec<f64> = (0..7)
+                .map(|k| {
+                    cols.sort_by(|a, b| a[k].total_cmp(&b[k]));
+                    cols[2][k]
+                })
+                .collect();
+            println!(
+                "{:32} {:>5} {:8.1} {:9.2} {:9.2} {:9.2} {:9.2} {:7.0} {:8.1}",
+                name,
+                if on { "on" } else { "off" },
+                med[0],
+                med[1],
+                med[2],
+                med[3],
+                med[4],
+                med[5],
+                med[6]
             );
         }
     }
