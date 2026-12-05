@@ -3,6 +3,23 @@
     <channel>
         <title>PaceRill</title>
         <item>
+            <title>0.2.1</title>
+            <pubDate>Sat, 05 Dec 2026 12:09:06 +0000</pubDate>
+            <link>https://github.com/Narcissus-tazetta/PaceRill</link>
+            <sparkle:version>201</sparkle:version>
+            <sparkle:shortVersionString>0.2.1</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <description sparkle:format="markdown"><![CDATA[- Installs from a download instead of a Terminal command: open PaceRill.pkg and follow the installer. The first time, allow it in System Settings → Privacy & Security (Open Anyway); the website shows the steps.
+- After a new install, the app asks once whether to share usage data. Existing installs keep their choice.
+- When the upload limit stays far below what your connection can carry (for example after moving to a faster network), PaceRill now tries a higher limit and keeps it if uploads get faster without more delay.
+
+- ターミナルのコマンドではなく、ダウンロードして入れる形にしました。PaceRill.pkg を開いてインストーラに沿って進めます。初回はシステム設定の「プライバシーとセキュリティ」で「このまま開く」を押す必要があります(手順は公開ページにあります)。
+- 新しく入れたあと、使用データを送るかどうかをアプリが 1 回だけ聞きます。すでに入れている人の設定はそのままです。
+- 上りの上限が回線の速さよりずっと低いまま止まったとき(速い回線へ移ったときなど)、高めの上限を試し、遅れを増やさずに速くなるならそのまま使うようにしました。
+]]></description>
+            <enclosure url="https://github.com/Narcissus-tazetta/PaceRill/releases/download/v0.2.1/PaceRill-macos-v0.2.1.zip" length="3927652" type="application/octet-stream" sparkle:edSignature="WBvX3rBER3LMTPVHAmUbfpa5GduLje+CdYhLpNCOm35JVPnx7bHRZbTTR/oxnELQl17cR0ll3K5abrQOKvLRBw=="/>
+        </item>
+        <item>
             <title>0.2.0</title>
             <pubDate>Sat, 28 Nov 2026 13:51:18 +0000</pubDate>
             <link>https://github.com/Narcissus-tazetta/PaceRill</link>
