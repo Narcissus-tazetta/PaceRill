@@ -34,6 +34,10 @@
 "report.off" = "Off: nothing is sent and nothing is left uncontrolled";
 "menu.checkForUpdates" = "Check for Updates…";
 "menu.updatesUnavailable" = "Updates are off in this build";
+"share.title" = "Help by sharing usage data?";
+"share.body" = "This measures whether PaceRill works on networks other than the author's.\n\nIf you agree\n• Once a day, PaceRill sends a summary of the day's measurements to the author.\n• About 1 in 10 large uploads and downloads is left uncontrolled, to compare with and without PaceRill. The menu shows when this happens.\n\nSent: delays to your router and the first ISP hop, upload and download volume, how PaceRill set the limit, Wi-Fi channel, signal strength and the number of nearby networks, names of the apps that upload (uncommon apps are replaced by a code), power state, Mac model, macOS version\n\nNever sent: what you send or receive, sites you visit, Wi-Fi names, IP addresses, MAC addresses\n\nChange it at any time with Share Usage Data in the menu.";
+"share.yes" = "Share";
+"share.no" = "Not Now";
 "menu.uninstall" = "Uninstall PaceRill…";
 "menu.uninstallUnavailable" = "This build has no uninstaller";
 "uninstall.title" = "Uninstall PaceRill?";

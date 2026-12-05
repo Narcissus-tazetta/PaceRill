@@ -1,0 +1,21 @@
+#!/bin/sh
+# Runs as root before Installer replaces /Applications/PaceRill.app. Output goes to /var/log/install.log.
+# Reinstalling or upgrading: stop what is running first.
+set -eu
+
+DAEMON_LABEL=com.pacerill.pacerilld
+uid=$(stat -f %u /dev/console)
+
+[ "$uid" -eq 0 ] || launchctl bootout "gui/$uid/com.pacerill.ui" 2> /dev/null || true
+launchctl bootout "system/$DAEMON_LABEL" 2> /dev/null || true
+# bootout returns while the daemon is still removing its pf rules, and bootstrapping the same
+# label before it is gone fails with "Bootstrap failed: 5: Input/output error".
+i=0
+while launchctl print "system/$DAEMON_LABEL" > /dev/null 2>&1 && [ $i -lt 30 ]; do
+  sleep 1
+  i=$((i + 1))
+done
+if launchctl print "system/$DAEMON_LABEL" > /dev/null 2>&1; then
+  echo "pacerill: the running service did not stop within 30 s; restart the Mac and install again" >&2
+  exit 1
+fi

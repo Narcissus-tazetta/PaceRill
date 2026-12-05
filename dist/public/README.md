@@ -1,13 +1,13 @@
 # Public release
 
-Releases are built by the `release` GitHub Actions workflow and distributed as an ad-hoc signed, non-notarized app, installed with one curl command. The app updates with [Sparkle](https://sparkle-project.org); the daemon inside the app is signed with the same key so the installed daemon can replace itself.
+Releases are built by the `release` GitHub Actions workflow and distributed as an ad-hoc signed, non-notarized app in an unsigned installer package. The app updates with [Sparkle](https://sparkle-project.org); the daemon inside the app is signed with the same key so the installed daemon can replace itself.
 
 ## What a release produces
 
 | Output | Purpose |
 | --- | --- |
-| `PaceRill-macos-vX.Y.Z.zip` | The app with the daemon inside. Sparkle's update archive and what `install.sh` downloads |
-| `install.sh` | The curl installer (English and Japanese), with the zip's SHA-256 written in. Served as `releases/latest/download/install.sh` |
+| `PaceRill-macos-vX.Y.Z.zip` | The app with the daemon inside. Sparkle's update archive |
+| `PaceRill.pkg` | The installer (English and Japanese pages, scripts in `pkg/scripts/`). Unversioned name, so `releases/latest/download/PaceRill.pkg` is always the newest. Gatekeeper rejects it until the user allows it in System Settings |
 | `uninstall.sh` | The same uninstaller the app carries |
 | `docs/appcast.xml` | Sparkle feed, committed to `main` and read from `raw.githubusercontent.com` |
 
@@ -18,7 +18,7 @@ Inside `PaceRill.app/Contents/Resources/`:
 | `pacerilld` | The daemon (universal, ad-hoc signed) |
 | `pacerilld.manifest` | `{"version":"<pacerilld/Cargo.toml version>","sha256":"<hex of pacerilld>"}` |
 | `pacerilld.manifest.sig` | Base64 Ed25519 signature of the manifest's bytes (`sign_update -p`), release builds only. Verifiable with ed25519-dalek against `SUPublicEDKey` |
-| `com.pacerill.pacerilld.plist` | The LaunchDaemon the installer puts in place (from `pacerilld/launchd/`) |
+| `com.pacerill.pacerilld.plist` | The LaunchDaemon the postinstall script puts in place (from `pacerilld/launchd/`) |
 | `com.pacerill.ui.plist` | The LaunchAgent template (`__APP__`, `__LOG__`) |
 | `uninstall.sh` | Run by the menu's Uninstall item with administrator privileges |
 
@@ -70,6 +70,6 @@ dist/public/package.sh 0.2.1
 DOWNLOAD_URL_PREFIX=http://127.0.0.1:8765/ APPCAST_PATH=/tmp/www/appcast.xml dist/public/update-appcast.sh 0.2.1
 ```
 
-Serve the appcast and the 0.2.1 zip, then run the 0.2.0 app. Sparkle writes its settings into the `com.pacerill.ui` defaults domain, shared with installed copies: delete the `SU*` keys afterwards. `PACERILL_BASE_URL` makes `install.sh` download the zip from another server.
+Serve the appcast and the 0.2.1 zip, then run the 0.2.0 app. Sparkle writes its settings into the `com.pacerill.ui` defaults domain, shared with installed copies: delete the `SU*` keys afterwards.
 
 `ARCH_MODE=native` builds for this Mac only, and `PACERILLD_BIN` uses an existing daemon binary instead of building one.

@@ -12,16 +12,16 @@ Website: https://pacerill.prason.dev
 
 Requires macOS 26 or later. Builds are universal; only Apple Silicon has been tested.
 
-```sh
-sudo sh -c "$(curl -fsSL https://github.com/Narcissus-tazetta/PaceRill/releases/latest/download/install.sh)"
-```
+Download [PaceRill.pkg](https://github.com/Narcissus-tazetta/PaceRill/releases/latest/download/PaceRill.pkg) and open it. PaceRill is ad-hoc signed and not notarized, so macOS stops the installer the first time:
 
-The installer explains what it installs and asks whether to install and whether to share usage data. It puts:
+1. Open PaceRill.pkg. macOS says it was not opened. Click Done.
+2. In System Settings → Privacy & Security, click Open Anyway next to the message about PaceRill.pkg, click Open Anyway again and enter your password.
+3. Follow the installer.
+
+After installing, the app asks once whether to share usage data. The installer puts:
 
 - `PaceRill.app` in `/Applications`, owned by you so updates need no password, started at login (`~/Library/LaunchAgents/com.pacerill.ui.plist`)
 - the background service `pacerilld` in `/usr/local/libexec/pacerill/`, running as root (`/Library/LaunchDaemons/com.pacerill.pacerilld.plist`)
-
-PaceRill is ad-hoc signed and not notarized. Files downloaded with curl are not quarantined, so macOS does not block them.
 
 ## Using it
 
@@ -36,7 +36,7 @@ The menu follows your Mac's language (English or Japanese).
 
 ## Usage data
 
-Only if you agree during installation, and you can turn it off at any time from the menu.
+Only if you agree when the app asks after installation. You can turn it on or off at any time from the menu.
 
 - Once a day, a summary of the day's measurements is sent: delays to the router and the provider's first device, traffic volume, the limit PaceRill chose, Wi-Fi channel, signal strength and the number of nearby networks, names of uploading apps (uncommon apps are replaced by a code), power state, Mac model and macOS version.
 - Never sent: what you send or receive, sites you visit, Wi-Fi names, IP or MAC addresses.

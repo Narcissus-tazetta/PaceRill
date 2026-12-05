@@ -58,11 +58,14 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(new.down, Down(capMbps: 640.5, shaping: true))
         XCTAssertEqual(new.version, "0.2.0")
         XCTAssertEqual(new.holdout, true)
-        XCTAssertEqual(new.report, Report(consent: true, enabled: true, lastSent: 1795233584))
+        XCTAssertEqual(new.report, Report(consent: true, enabled: true, lastSent: 1795233584, decided: nil))
+        XCTAssertEqual(new.report?.needsAnswer, false)
         XCTAssertEqual(new.safetyOff, "control loop stalled")
         let unsent = try XCTUnwrap(Daemon.decodeStatus(#"{"mode":"off","shaping":false,"signal":false,"signal_src":"gateway","signal_note":null,"gateway":"g","iface":"en0","cap_mbps":0,"tx_mbps":0,"rx_mbps":0,"rtt_ms":null,"base_ms":null,"paused":false,"report":{"consent":false,"enabled":false,"last_sent":null},"safety_off":null}"#))
         XCTAssertEqual(unsent.report?.lastSent, nil)
         XCTAssertNil(unsent.safetyOff)
+        let fresh = try XCTUnwrap(Daemon.decodeStatus(#"{"mode":"auto","shaping":false,"signal":true,"signal_src":"hop","signal_note":null,"gateway":"g","iface":"en0","cap_mbps":0,"tx_mbps":0,"rx_mbps":0,"rtt_ms":null,"base_ms":null,"paused":false,"report":{"consent":false,"decided":false,"enabled":false,"last_sent":null},"safety_off":null}"#))
+        XCTAssertEqual(fresh.report?.needsAnswer, true)
     }
 
     func testLanguagesHaveTheSameKeysAndPlaceholdersFill() {

@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><style>body{font:13px -apple-system,sans-serif;line-height:1.5}code{font:12px ui-monospace,monospace}li{margin:.2em 0}</style></head><body>
+<p><b>PaceRill は、大きなアップロード中も他の通信の反応を守ります。</b>ルーターまでの遅れを見て、macOS 内蔵の pf と dummynet で上りと下りを必要なだけ絞ります。</p>
+<p>入れるもの</p>
+<ul>
+<li><code>/Applications/PaceRill.app</code>: メニューバーのアプリ。ログイン時に起動します</li>
+<li><code>/usr/local/libexec/pacerill/pacerilld</code>: 管理者権限で常駐するサービス。「バックグラウンド項目が追加されました」の通知が出ます</li>
+</ul>
+<p>遅れを測るため、ルーターへの ping と、1.1.1.1:443 への短い接続をときどき行います。</p>
+<p>入れたあと、使用データを送るかどうかをアプリが 1 回だけ聞きます。同意しなければ何も送りません。</p>
+<p>あとで消すときは、メニューの「PaceRill をアンインストール…」を選びます。</p>
+</body></html>

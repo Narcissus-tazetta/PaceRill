@@ -18,6 +18,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var isOpen = false
     /// Why the last change failed; shown in the banner until a change succeeds.
     private var lastError: (title: String, detail: String)?
+    /// The data-sharing question was shown in this run; asked again next launch if the answer
+    /// did not reach the daemon.
+    private var askedToShare = false
 
     private let banner = TextBlockView()
     private var bannerItem = NSMenuItem()
@@ -61,6 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // .common so the open menu keeps refreshing: menu tracking runs in its own run loop mode.
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
             if self?.isOpen == true { self?.refresh() }
+            self?.askToShareIfNeeded()
         }
         RunLoop.main.add(timer, forMode: .common)
         #if DEBUG
@@ -209,6 +213,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func toggleReport() {
         guard case .up(let st) = poller.snapshot.link, let report = st.report else { return }
         send(failure: L10n.text("banner.reportFailed")) { try Daemon.setReport(!report.enabled) }
+    }
+
+    /// The .pkg installer cannot ask, so a fresh install asks here once. Until it is answered
+    /// nothing is sent and nothing is left uncontrolled.
+    private func askToShareIfNeeded() {
+        guard !askedToShare, case .up(let st) = poller.snapshot.link, st.report?.needsAnswer == true else { return }
+        askedToShare = true
+        // Out of the timer callback: the modal session would otherwise run inside it.
+        DispatchQueue.main.async { [self] in
+            NSApp.activate()
+            let alert = NSAlert()
+            alert.messageText = L10n.text("share.title")
+            alert.informativeText = L10n.text("share.body")
+            let yes = alert.addButton(withTitle: L10n.text("share.yes"))
+            let no = alert.addButton(withTitle: L10n.text("share.no"))
+            // Neither answer is the default: Return must not agree for the user.
+            yes.keyEquivalent = ""
+            no.keyEquivalent = "\u{1b}"
+            // A menu bar app is not brought forward reliably; the Installer window may be on top.
+            alert.window.level = .floating
+            let on = alert.runModal() == .alertFirstButtonReturn
+            send(failure: L10n.text("banner.reportFailed")) { try Daemon.setReport(on) }
+        }
     }
 
     private func send(failure: String, _ work: @escaping () throws -> Void) {

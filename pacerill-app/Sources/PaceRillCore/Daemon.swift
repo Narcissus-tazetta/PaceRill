@@ -50,6 +50,12 @@ public struct Report: Decodable, Equatable {
     public let enabled: Bool
     /// Unix seconds of the last report that reached the server.
     public let lastSent: Double?
+    /// The user answered whether to share; missing from daemons before 0.2.1, which were always
+    /// installed by the curl installer that asked.
+    public let decided: Bool?
+
+    /// Not answered yet (installed from the .pkg): the app asks once.
+    public var needsAnswer: Bool { decided == false }
 }
 
 public struct Sample: Equatable {

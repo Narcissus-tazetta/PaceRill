@@ -39,7 +39,7 @@ jobs:
               run: swift test --package-path pacerill-app --skip testLive
 
             # The private key also signs the manifest of the daemon inside the app.
-            - name: Build zip and installer
+            - name: Build zip and pkg
               env:
                   SPARKLE_PRIVATE_ED_KEY: ${{ secrets.SPARKLE_PRIVATE_ED_KEY }}
               run: |
@@ -57,7 +57,7 @@ jobs:
               run: |
                   gh release create "v${{ inputs.version }}" \
                     "dist/public/out/PaceRill-macos-v${{ inputs.version }}.zip" \
-                    dist/public/out/install.sh \
+                    dist/public/out/PaceRill.pkg \
                     dist/public/out/uninstall.sh \
                     --title "v${{ inputs.version }}" \
                     --notes-file "release-notes/v${{ inputs.version }}.md"

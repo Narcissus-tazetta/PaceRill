@@ -46,6 +46,10 @@ pub struct Cursor {
 pub struct State {
     /// Sharing was agreed to (at install or later from the menu).
     pub consent: bool,
+    /// The user answered whether to share. A fresh install has not; the app asks once. Files
+    /// written before this field existed came from the curl installer, which always asked.
+    #[serde(default = "answered")]
+    pub decided: bool,
     pub enabled: bool,
     /// When sharing was last turned on; earlier records are never sent.
     pub enabled_at: Option<f64>,
@@ -63,6 +67,7 @@ pub struct State {
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Summary {
     pub consent: bool,
+    pub decided: bool,
     pub enabled: bool,
     pub last_sent: Option<f64>,
 }
@@ -73,6 +78,10 @@ pub struct Reporter {
     log: String,
     state: Mutex<State>,
     wake: Condvar,
+}
+
+fn answered() -> bool {
+    true
 }
 
 fn random_hex(n: usize) -> io::Result<String> {
@@ -97,6 +106,7 @@ impl Reporter {
                 .map_err(|e| io::Error::other(format!("{}: {e}", path.display())))?,
             Err(e) if e.kind() == io::ErrorKind::NotFound => State {
                 consent: false,
+                decided: false,
                 enabled: false,
                 enabled_at: None,
                 id: None,
@@ -134,6 +144,7 @@ impl Reporter {
         let st = self.state.lock().unwrap();
         Summary {
             consent: st.consent,
+            decided: st.decided,
             enabled: st.enabled,
             last_sent: st.last_sent,
         }
@@ -148,6 +159,7 @@ impl Reporter {
     /// later and holds only what was recorded from now on.
     pub fn set(&self, on: bool, now: f64) -> io::Result<()> {
         let mut st = self.state.lock().unwrap();
+        st.decided = true;
         if on && !st.enabled {
             st.enabled = true;
             st.consent = true;
@@ -596,6 +608,28 @@ mod tests {
         assert_eq!(again.state(), r.state());
         let mode = fs::metadata(d.join("state")).unwrap().mode() & 0o777;
         assert_eq!(mode, 0o700);
+    }
+
+    #[test]
+    fn the_answer_is_undecided_until_set_and_older_state_files_count_as_answered() {
+        let d = tmp("decided");
+        let log = d.join("obs.jsonl");
+        let open = |dir: &str| {
+            Reporter::open(&d.join(dir), "http://127.0.0.1:9", log.to_str().unwrap()).unwrap()
+        };
+        let fresh = open("state");
+        assert!(!fresh.summary().decided);
+        fresh.set(false, 0.0).unwrap();
+        assert!(open("state").summary().decided);
+        assert!(!open("state").summary().enabled);
+
+        fs::create_dir_all(d.join("old")).unwrap();
+        fs::write(
+            d.join("old/report.json"),
+            r#"{"consent":false,"enabled":false,"enabled_at":null,"id":null,"key":null,"salt":"00","cursor":null,"last_sent":null,"last_failure":null}"#,
+        )
+        .unwrap();
+        assert!(open("old").summary().decided);
     }
 
     #[test]

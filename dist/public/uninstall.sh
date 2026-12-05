@@ -25,5 +25,7 @@ if [ "$uid" -ne 0 ]; then
   launchctl asuser "$uid" sudo -u "#$uid" defaults delete com.pacerill.ui 2>/dev/null
 fi
 rm -rf /Applications/PaceRill.app
+# Installs from the .pkg leave a receipt; without one this prints an error that does not matter.
+pkgutil --forget com.pacerill.pkg > /dev/null 2>&1
 
 echo "PaceRill was removed. / PaceRill を削除しました。"

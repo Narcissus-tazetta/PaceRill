@@ -3,7 +3,7 @@
     import CopyButton from "./CopyButton.svelte";
     import Icon from "./Icon.svelte";
     import MenuMock from "./MenuMock.svelte";
-    import { dictionaries, installCommand, repo, reviewCommand, siteUrl, uninstallCommand, type Lang } from "./i18n";
+    import { dictionaries, downloadUrl, repo, siteUrl, uninstallCommand, type Lang } from "./i18n";
 
     let { lang, release }: { lang: Lang; release: { version: string; date: string } | null } = $props();
 
@@ -117,22 +117,19 @@
                 {t.install.lead}
                 {#if release}<span class="ver">{t.install.latest(release.version, release.date)}</span>{/if}
             </p>
-            <div class="code install">
-                <code translate="no">{installCommand}</code>
-                <CopyButton text={installCommand} label={t.install.copy} done={t.install.copied} failed={t.install.copyFailed} />
-            </div>
+            <p class="download"><a class="primary" href={downloadUrl}>{t.install.download}</a></p>
+            <ol class="how-to">
+                {#each t.install.howTo as step (step)}
+                    <li>{step}</li>
+                {/each}
+            </ol>
+
+            <h3>{t.install.installsTitle}</h3>
             <ul>
                 {#each t.install.steps as step (step)}
                     <li>{step}</li>
                 {/each}
             </ul>
-
-            <h3>{t.install.reviewTitle}</h3>
-            <p class="sub">{t.install.review}</p>
-            <div class="code">
-                <code translate="no">{reviewCommand}</code>
-                <CopyButton text={reviewCommand} label={t.install.copy} done={t.install.copied} failed={t.install.copyFailed} />
-            </div>
 
             <h3>{t.install.uninstallTitle}</h3>
             <p class="sub">{t.install.uninstall}</p>
@@ -499,7 +496,19 @@
     #install ul {
         display: grid;
         gap: 4px;
-        margin-top: 18px;
+        margin-top: 12px;
+    }
+
+    .download {
+        display: flex;
+        margin-top: 22px;
+    }
+
+    .how-to {
+        display: grid;
+        gap: 8px;
+        margin: 22px 0 0;
+        padding-left: 1.4em;
     }
 
     .data-cols {

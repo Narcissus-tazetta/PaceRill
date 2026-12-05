@@ -77,7 +77,15 @@ const en = {
   },
   install: {
     title: "Install",
-    lead: "Paste this into Terminal. It asks for your password, explains what it installs, and asks two questions.",
+    lead: "Download the installer and open it. PaceRill is not signed by an Apple developer, so macOS stops it the first time:",
+    download: "Download PaceRill.pkg",
+    howTo: [
+      "Open the downloaded PaceRill.pkg. macOS says it was not opened. Click Done.",
+      "Open System Settings → Privacy & Security, scroll down to Security, and click Open Anyway next to the message about PaceRill.pkg. Click Open Anyway again and enter your password.",
+      "Follow the installer. It asks for your password once more.",
+      "When it finishes, the router icon appears in the menu bar and the app asks once whether to share usage data.",
+    ],
+    installsTitle: "What it installs",
     copy: "Copy",
     copied: "Copied",
     copyFailed: "Couldn’t copy",
@@ -86,8 +94,6 @@ const en = {
       "A small background service runs as administrator to set the upload limit.",
       "Updates arrive by themselves, and each one is checked against a signature first.",
     ],
-    reviewTitle: "Prefer to read it first?",
-    review: "Download the script, read it, then run it:",
     latest: (version: string, date: string) => `Latest: v${version} · ${date}`,
     uninstallTitle: "Uninstall",
     uninstall: "Choose Uninstall PaceRill… in the menu. If the app is gone, run this in Terminal:",
@@ -108,7 +114,7 @@ const en = {
     ],
     neverTitle: "Never sent",
     never: ["What you send or receive", "Sites you visit", "Wi-Fi names", "IP and MAC addresses"],
-    off: "You decide during installation, and Share Usage Data in the menu turns it off at any time. When it is off, nothing is sent and everything is controlled.",
+    off: "The app asks once after installation, and Share Usage Data in the menu turns it on or off at any time. When it is off, nothing is sent and everything is controlled.",
   },
   faq: {
     title: "FAQ",
@@ -127,7 +133,7 @@ const en = {
       },
       {
         q: "Why isn’t it signed by an Apple developer?",
-        a: "PaceRill is a personal project without an Apple Developer Program membership. Files downloaded with curl are not quarantined, so macOS does not block them. The source code is on GitHub, and every update is verified with a signature before it is installed.",
+        a: "PaceRill is a personal project without an Apple Developer Program membership. That is why macOS stops the installer the first time; Install above shows how to allow it. The source code is on GitHub, and every update is verified with a signature before it is installed.",
       },
       {
         q: "Does it work with a VPN or wired Ethernet?",
@@ -218,7 +224,15 @@ const ja: Dict = {
   },
   install: {
     title: "インストール",
-    lead: "ターミナルに貼り付けて実行します。パスワードを聞かれ、入れるものの説明のあとに質問が 2 つあります。",
+    lead: "インストーラをダウンロードして開きます。Apple の開発者署名が無いので、初回は macOS に止められます:",
+    download: "PaceRill.pkg をダウンロード",
+    howTo: [
+      "ダウンロードした PaceRill.pkg を開きます。開かれなかったと表示されるので「完了」を押します。",
+      "システム設定の「プライバシーとセキュリティ」を開き、下の「セキュリティ」までスクロールして、PaceRill.pkg についての表示の横にある「このまま開く」を押します。もう一度「このまま開く」を押し、パスワードを入れます。",
+      "インストーラの案内に沿って進めます。もう一度パスワードを聞かれます。",
+      "終わるとメニューバーにルーターのアイコンが出て、使用データを送るかどうかをアプリが 1 回だけ聞きます。",
+    ],
+    installsTitle: "入れるもの",
     copy: "コピー",
     copied: "コピーしました",
     copyFailed: "コピーできません",
@@ -227,8 +241,6 @@ const ja: Dict = {
       "上りの上限をかけるため、小さなサービスが管理者権限で常駐します。",
       "更新は自動で届き、入れる前に毎回署名を確かめます。",
     ],
-    reviewTitle: "先に中身を読みたいときは",
-    review: "スクリプトを保存して読んでから実行します:",
     latest: (version: string, date: string) => `最新: v${version} · ${date}`,
     uninstallTitle: "アンインストール",
     uninstall:
@@ -250,7 +262,7 @@ const ja: Dict = {
     ],
     neverTitle: "送らないもの",
     never: ["通信の中身", "見たサイト", "Wi-Fi の名前", "IP アドレス・MAC アドレス"],
-    off: "インストールのときに選べて、メニューの「使用データを送信」でいつでもオフにできます。オフのあいだは何も送らず、すべてを制御します。",
+    off: "インストールのあとにアプリが 1 回だけ聞き、メニューの「使用データを送信」でいつでもオンとオフを切り替えられます。オフのあいだは何も送らず、すべてを制御します。",
   },
   faq: {
     title: "FAQ",
@@ -269,7 +281,7 @@ const ja: Dict = {
       },
       {
         q: "Apple の開発者署名が無いのはなぜ?",
-        a: "Apple Developer Program に入っていない個人の制作物だからです。curl で取得したファイルには quarantine が付かないので、macOS に止められません。ソースコードは GitHub にあり、更新は入れる前に毎回署名を確かめます。",
+        a: "Apple Developer Program に入っていない個人の制作物だからです。そのため初回はインストーラが macOS に止められます。開き方は上の「インストール」にあります。ソースコードは GitHub にあり、更新は入れる前に毎回署名を確かめます。",
       },
       {
         q: "VPN や有線 LAN でも使えますか?",
@@ -290,8 +302,6 @@ export type Lang = keyof typeof dictionaries;
 export type { Dict };
 
 export const repo = "https://github.com/Narcissus-tazetta/PaceRill";
-export const installUrl = `${repo}/releases/latest/download/install.sh`;
-export const installCommand = `sudo sh -c "$(curl -fsSL ${installUrl})"`;
-export const reviewCommand = `curl -fsSL ${installUrl} -o install.sh && less install.sh && sudo sh install.sh`;
+export const downloadUrl = `${repo}/releases/latest/download/PaceRill.pkg`;
 export const uninstallCommand = "sudo sh /usr/local/libexec/pacerill/uninstall.sh";
 export const siteUrl = "https://pacerill.prason.dev";

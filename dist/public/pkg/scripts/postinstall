@@ -1,0 +1,49 @@
+#!/bin/sh
+# Runs as root after Installer has put PaceRill.app in /Applications. Output goes to /var/log/install.log.
+# The app asks about usage data on its first launch; a reinstall keeps the earlier answer.
+set -eu
+
+APP=/Applications/PaceRill.app
+res=$APP/Contents/Resources
+LIBEXEC=/usr/local/libexec/pacerill
+DAEMON_LABEL=com.pacerill.pacerilld
+DAEMON_PLIST=/Library/LaunchDaemons/$DAEMON_LABEL.plist
+UI_LABEL=com.pacerill.ui
+SOCK=/var/run/pacerill.sock
+
+uid=$(stat -f %u /dev/console)
+if [ "$uid" -eq 0 ]; then
+  echo "pacerill: nobody is logged in at the console; install from a user session" >&2
+  exit 1
+fi
+user=$(id -un "$uid")
+home=$(dscl . -read "/Users/$user" NFSHomeDirectory | sed 's/^NFSHomeDirectory: //')
+
+# Root-owned copies: launchd runs the daemon as root, so it must not live in a user-writable tree.
+install -d -o root -g wheel -m 755 "$LIBEXEC"
+install -o root -g wheel -m 755 "$res/pacerilld" "$LIBEXEC/pacerilld"
+install -o root -g wheel -m 755 "$res/uninstall.sh" "$LIBEXEC/uninstall.sh"
+# Group admin may read the observation log (it names the programs that upload).
+install -d -o root -g admin -m 750 /var/log/pacerill
+install -o root -g wheel -m 644 "$res/$DAEMON_LABEL.plist" "$DAEMON_PLIST"
+launchctl bootstrap system "$DAEMON_PLIST"
+
+# The app belongs to the user, so Sparkle can update it without asking for a password.
+chown -R "$uid:staff" "$APP"
+agent="$home/Library/LaunchAgents/$UI_LABEL.plist"
+install -d -o "$uid" -g staff -m 755 "$home/Library/LaunchAgents" "$home/Library/Logs"
+sed -e "s|__APP__|$APP|" -e "s|__LOG__|$home/Library/Logs/PaceRill-ui.log|" "$res/$UI_LABEL.plist" > "$agent"
+chown "$uid:staff" "$agent"
+chmod 644 "$agent"
+
+i=0
+while [ $i -lt 30 ] && [ ! -S "$SOCK" ]; do
+  sleep 1
+  i=$((i + 1))
+done
+if [ ! -S "$SOCK" ]; then
+  echo "pacerill: the service did not start; see /var/log/pacerill.log" >&2
+  exit 1
+fi
+
+launchctl bootstrap "gui/$uid" "$agent"

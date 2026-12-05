@@ -12,16 +12,16 @@ PaceRill は、大きなアップロード中もダウンロード・Web 表示�
 
 macOS 26 以上が必要です。universal で配布していますが、動作確認は Apple Silicon だけです。
 
-```sh
-sudo sh -c "$(curl -fsSL https://github.com/Narcissus-tazetta/PaceRill/releases/latest/download/install.sh)"
-```
+[PaceRill.pkg](https://github.com/Narcissus-tazetta/PaceRill/releases/latest/download/PaceRill.pkg) をダウンロードして開きます。PaceRill は ad-hoc 署名で公証も受けていないので、初回はインストーラが macOS に止められます:
 
-インストーラは入れるものを説明し、入れるかどうかと使用データを送るかどうかを聞きます。入れるもの:
+1. PaceRill.pkg を開きます。開かれなかったと表示されるので「完了」を押します。
+2. システム設定の「プライバシーとセキュリティ」で、PaceRill.pkg についての表示の横にある「このまま開く」を押し、もう一度「このまま開く」を押してパスワードを入れます。
+3. インストーラの案内に沿って進めます。
+
+入れたあと、使用データを送るかどうかをアプリが 1 回だけ聞きます。入れるもの:
 
 - `/Applications/PaceRill.app`(あなたの持ち物にするので更新にパスワード不要。ログイン時に起動: `~/Library/LaunchAgents/com.pacerill.ui.plist`)
 - 常駐サービス `pacerilld`(`/usr/local/libexec/pacerill/`、root で動く: `/Library/LaunchDaemons/com.pacerill.pacerilld.plist`)
-
-PaceRill は ad-hoc 署名で、公証も受けていません。curl で取得したファイルには quarantine が付かないので、macOS に止められません。
 
 ## 使い方
 
@@ -36,7 +36,7 @@ PaceRill は ad-hoc 署名で、公証も受けていません。curl で取得�
 
 ## 使用データ
 
-インストール時に同意したときだけ送ります。メニューからいつでもオフにできます。
+インストール後にアプリが聞いたときに同意した場合だけ送ります。メニューからいつでもオンとオフを切り替えられます。
 
 - 1 日 1 回、その日の測定のまとめを送ります: ルーターとプロバイダーの最初の機器までの遅れ、通信量、PaceRill が決めた上限、Wi-Fi のチャンネル・電波の強さ・近くの Wi-Fi の数、上りの多いアプリ名(一般的でないものは記号に置き換え)、電源の状態、機種、macOS のバージョン。
 - 送らないもの: 通信の中身、見たサイト、Wi-Fi の名前、IP アドレス、MAC アドレス。

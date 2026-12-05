@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><style>body{font:13px -apple-system,sans-serif;line-height:1.5}code{font:12px ui-monospace,monospace}li{margin:.2em 0}</style></head><body>
+<p><b>PaceRill keeps your other traffic responsive while a large upload runs.</b> It watches the delay to your router and slows uploads and downloads just enough, with the pf and dummynet built into macOS.</p>
+<p>This installs</p>
+<ul>
+<li><code>/Applications/PaceRill.app</code>: the menu bar app, which starts at login</li>
+<li><code>/usr/local/libexec/pacerill/pacerilld</code>: a background service that runs as root. macOS shows a &ldquo;Background Items Added&rdquo; notice.</li>
+</ul>
+<p>To measure delay it pings your router and briefly connects to 1.1.1.1:443 from time to time.</p>
+<p>After installing, the app asks once whether to share usage data. Nothing is sent unless you agree.</p>
+<p>Remove it later with Uninstall PaceRill&hellip; in the menu.</p>
+</body></html>
