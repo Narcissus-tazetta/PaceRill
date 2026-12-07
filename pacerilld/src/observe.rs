@@ -88,6 +88,8 @@ pub struct Tick {
     pub shaping: bool,
     pub signal: bool,
     pub src: &'static str,
+    /// Why `src` is not the hop although it is wanted; see `Link::hop_why`.
+    pub hop_why: Option<&'static str>,
     pub cap_mbps: f64,
     pub tx_mbps: f64,
     pub rx_mbps: f64,
@@ -197,6 +199,7 @@ struct Idle {
     hop: Pings,
     signal_lost: u32,
     src_hop: u32,
+    hop_why: Option<&'static str>,
     tx: f64,
     rx: f64,
 }
@@ -214,6 +217,7 @@ struct Episode {
     ticks: u32,
     modes: HashMap<&'static str, u32>,
     src_hop: u32,
+    hop_why: Option<&'static str>,
     tx: Vec<f64>,
     cap: Vec<f64>,
     rtt: Vec<f64>,
@@ -254,6 +258,7 @@ struct Download {
     confirmed: bool,
     ticks: u32,
     modes: HashMap<&'static str, u32>,
+    hop_why: Option<&'static str>,
     holdout_ticks: u32,
     shaping_ticks: u32,
     binding: u32,
@@ -483,6 +488,7 @@ impl Aggregator {
                 None => {}
             }
             dl.signal_lost += !t.signal as u32;
+            dl.hop_why = t.hop_why;
             if dl.gw.len() < PING_KEEP {
                 dl.gw.extend_from_slice(&t.gw_pings);
                 dl.hop.extend_from_slice(&t.hop_pings);
@@ -541,6 +547,7 @@ impl Aggregator {
             "margin_ms": qs(&dl.margin),
             "actions": {"dec": dl.dec, "inc": dl.inc, "hold": dl.hold},
             "signal_lost_ticks": dl.signal_lost,
+            "hop_why": dl.hop_why,
             "gw_ping": ping_summary(&dl.gw),
             "hop_ping": ping_summary(&dl.hop),
             "late_ms": qs(&dl.late),
@@ -579,6 +586,7 @@ impl Aggregator {
         i.hop.extend_from_slice(&t.hop_pings);
         i.signal_lost += !t.signal as u32;
         i.src_hop += (t.src == "hop") as u32;
+        i.hop_why = t.hop_why;
         i.tx += t.tx_mbps;
         i.rx += t.rx_mbps;
     }
@@ -602,6 +610,7 @@ impl Aggregator {
                 "ticks": i.ticks,
                 "signal_lost_ticks": i.signal_lost,
                 "hop_signal_ticks": i.src_hop,
+                "hop_why": i.hop_why,
                 "tx_mbps_mean": round2(i.tx / n),
                 "rx_mbps_mean": round2(i.rx / n),
                 "rtt_ms": qs(&i.rtt),
@@ -621,6 +630,7 @@ impl Aggregator {
             ep.ticks += 1;
             *ep.modes.entry(t.mode).or_default() += 1;
             ep.src_hop += (t.src == "hop") as u32;
+            ep.hop_why = t.hop_why;
             ep.tx.push(t.tx_mbps);
             ep.late.push(t.late_ms);
             ep.target_ms = t.target_ms;
@@ -706,6 +716,7 @@ impl Aggregator {
             "mode_ticks": ep.modes,
             "holdout_ticks": ep.holdout_ticks,
             "hop_signal_ticks": ep.src_hop,
+            "hop_why": ep.hop_why,
             "shaping_ticks": ep.shaping_ticks,
             "target_ms": ep.target_ms,
             "tx_mbps": qs(&ep.tx),
@@ -1248,6 +1259,7 @@ mod tests {
             shaping: true,
             signal: true,
             src: "hop",
+            hop_why: None,
             cap_mbps: 100.0,
             tx_mbps: tx,
             rx_mbps: 1.0,
@@ -1344,6 +1356,26 @@ mod tests {
         };
         assert_eq!(idle["rtt_ms"]["max"], 5.0);
         assert!(idle["signal_lost_ticks"].as_u64().unwrap() > 100);
+    }
+
+    #[test]
+    fn idle_records_say_why_the_signal_is_not_the_hop() {
+        let mut a = Aggregator::new();
+        let mut out = Vec::new();
+        let mut w = 0.0;
+        while w < 90.0 {
+            let mut t = tick(w, 0.0, 5.0);
+            t.src = "gateway";
+            t.hop_why = Some("no_ipv6_route");
+            a.feed(&t, &mut out);
+            w += 0.2;
+        }
+        out.extend(run(&mut a, 90.0, 110.0, 90.0, 9.0));
+        out.extend(run(&mut a, 110.0, 120.0, 0.0, 5.0));
+        let Some(Emit::Record(idle)) = out.iter().find(|e| matches!(e, Emit::Record(v) if v["type"] == "idle")) else {
+            panic!("{:?}", kinds(&out))
+        };
+        assert_eq!(idle["hop_why"], "no_ipv6_route");
     }
 
     #[test]

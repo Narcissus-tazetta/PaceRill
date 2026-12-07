@@ -618,6 +618,9 @@ struct Link {
     hop_sel: HopSel,
     src: SignalSrc,
     note: Option<String>,
+    /// Why the signal is the gateway although the hop is wanted (`ping::NoHop::as_str` or
+    /// "hop_stopped_answering"); goes into the usage report, unlike the free text `note`.
+    hop_why: Option<&'static str>,
     ctrl: Controller,
     down: Controller,
     /// Which network this is (`net::network_key`), to remember its caps for when it comes back.
@@ -631,7 +634,7 @@ struct Link {
     retry_wait: Duration,
     hop_since: Option<Instant>,
     /// The search runs off the control loop: it can block for seconds.
-    search: Option<Receiver<io::Result<Option<Ipv6Addr>>>>,
+    search: Option<Receiver<io::Result<Result<Ipv6Addr, ping::NoHop>>>>,
 }
 
 /// Per network, kept while the daemon runs: upload cap, download cap, highest upload rate seen.
@@ -646,6 +649,7 @@ impl Link {
             hop_sel,
             src: SignalSrc::Gateway,
             note: None,
+            hop_why: None,
             ctrl: Controller::new(Params::default()),
             down: Controller::new(Params::download()),
             key: String::new(),
@@ -695,19 +699,29 @@ impl Link {
         self.retry_wait = HOP_RETRY;
         self.retry_at = Instant::now() + HOP_RETRY;
         let mut search_error = None;
+        let mut why = None;
         let addr = match sel {
             HopSel::Off => None,
             HopSel::Addr(a) => Some(a),
             // The search can fail where IPv6 is broken in some odd way; that is a network without
             // a findable hop, not a reason to stop.
-            HopSel::Auto => ping::first_isp_hop().unwrap_or_else(|e| {
-                search_error = Some(format!("ISP hop search failed: {e}"));
-                None
-            }),
+            HopSel::Auto => match ping::first_isp_hop() {
+                Ok(Ok(a)) => Some(a),
+                Ok(Err(w)) => {
+                    why = Some(w.as_str());
+                    None
+                }
+                Err(e) => {
+                    search_error = Some(format!("ISP hop search failed: {e}"));
+                    why = Some("search_error");
+                    None
+                }
+            },
         };
         match addr {
             Some(a) => self.use_hop(a)?,
             None => {
+                self.hop_why = why;
                 self.hop = None;
                 self.hop_since = None;
                 self.src = SignalSrc::Gateway;
@@ -735,6 +749,7 @@ impl Link {
         self.hop_since = Some(Instant::now());
         self.src = SignalSrc::Hop;
         self.note = None;
+        self.hop_why = None;
         self.sync_gateway_quantile();
         Ok(())
     }
@@ -761,6 +776,7 @@ impl Link {
         self.hop_since = None;
         self.src = SignalSrc::Gateway;
         self.note = Some(why.into());
+        self.hop_why = Some("hop_stopped_answering");
         self.restart_controllers();
         self.sync_gateway_quantile();
     }
@@ -784,9 +800,14 @@ impl Link {
         };
         let got = rx.try_recv();
         let found = match got {
-            Ok(Ok(found)) => found,
+            Ok(Ok(Ok(a))) => Some(a),
+            Ok(Ok(Err(w))) => {
+                self.hop_why = Some(w.as_str());
+                None
+            }
             Ok(Err(e)) => {
                 self.note = Some(format!("ISP hop search failed: {e}"));
+                self.hop_why = Some("search_error");
                 None
             }
             Err(TryRecvError::Empty) => return Ok(false),
@@ -840,6 +861,7 @@ fn link_detail(link: &Link) -> serde_json::Value {
     json!({
         "signal_src": match link.src { SignalSrc::Hop => "hop", SignalSrc::Gateway => "gateway" },
         "note": link.note,
+        "hop_why": link.hop_why,
         "hop_prefix32": link.hop.as_ref().map(|(a, _)| probes::v6_prefix32(*a)),
         "default_via_tunnel": link.route.tunnel,
     })
@@ -1323,6 +1345,7 @@ fn main_loop(
                     SignalSrc::Hop => "hop",
                     SignalSrc::Gateway => "gateway",
                 },
+                hop_why: link.hop_why,
                 cap_mbps: st.cap_mbps,
                 tx_mbps: st.tx_mbps,
                 rx_mbps: st.rx_mbps,

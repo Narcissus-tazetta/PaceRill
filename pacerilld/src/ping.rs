@@ -311,6 +311,25 @@ fn echo_reply_seq(d: &[u8], v6: bool, ident: u16) -> Option<u16> {
     Some(u16::from_be_bytes([h[6], h[7]]))
 }
 
+/// Why `first_isp_hop` found nothing. The names go into the usage report to tell apart networks
+/// without IPv6 from ISP routers that stay silent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoHop {
+    NoRoute,
+    Silent,
+    Unpingable,
+}
+
+impl NoHop {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            NoHop::NoRoute => "no_ipv6_route",
+            NoHop::Silent => "no_time_exceeded",
+            NoHop::Unpingable => "no_echo",
+        }
+    }
+}
+
 /// Public IPv6 address used only to find the path out; any stable, well-connected one would do.
 const PATH_PROBE: Ipv6Addr = Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111);
 
@@ -319,7 +338,7 @@ const PATH_PROBE: Ipv6Addr = Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0
 ///
 /// Hop 1 is assumed to be the home router. Behind a second router or a mesh node hop 2 may still be
 /// in the home, and the signal then misses the queue at the line (not checked automatically).
-pub fn first_isp_hop() -> io::Result<Option<Ipv6Addr>> {
+pub fn first_isp_hop() -> io::Result<Result<Ipv6Addr, NoHop>> {
     let sock = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::ICMPV6))?;
     sock.set_read_timeout(Some(Duration::from_millis(300)))?;
     let dst: socket2::SockAddr = SocketAddrV6::new(PATH_PROBE, 0, 0, 0).into();
@@ -329,7 +348,7 @@ pub fn first_isp_hop() -> io::Result<Option<Ipv6Addr>> {
         for attempt in 0..3u16 {
             // No IPv6 route: there is no hop to find.
             if sock.send_to(&echo_request(true, 0, attempt), &dst).is_err() {
-                return Ok(None);
+                return Ok(Err(NoHop::NoRoute));
             }
             let deadline = Instant::now() + Duration::from_millis(300);
             while Instant::now() < deadline {
@@ -347,13 +366,17 @@ pub fn first_isp_hop() -> io::Result<Option<Ipv6Addr>> {
                 if n > 0 && unsafe { buf[0].assume_init() } == 3 {
                     if let Some(SocketAddr::V6(a)) = from.as_socket() {
                         let hop = *a.ip();
-                        return Ok(answers_echo(hop)?.then_some(hop));
+                        return Ok(if answers_echo(hop)? {
+                            Ok(hop)
+                        } else {
+                            Err(NoHop::Unpingable)
+                        });
                     }
                 }
             }
         }
     }
-    Ok(None)
+    Ok(Err(NoHop::Silent))
 }
 
 fn answers_echo(addr: Ipv6Addr) -> io::Result<bool> {

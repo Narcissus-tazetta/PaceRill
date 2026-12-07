@@ -73,11 +73,14 @@ pub fn run(upload_url: Option<&str>) -> i32 {
     }
 
     match ping::first_isp_hop() {
-        Ok(Some(h)) => ok(&format!(
+        Ok(Ok(h)) => ok(&format!(
             "ISP 側の最初の機器が応答 ({}…)",
             probes::v6_prefix32(h)
         )),
-        Ok(None) => note("ISP 側の機器は見つからず、ルーターだけで観測します(IPv6 が無い等)"),
+        Ok(Err(why)) => note(&format!(
+            "ISP 側の機器は見つからず、ルーターだけで観測します({})",
+            why.as_str()
+        )),
         Err(e) => note(&format!(
             "ISP 側の機器の探索に失敗: {e}。ルーターだけで観測します"
         )),
