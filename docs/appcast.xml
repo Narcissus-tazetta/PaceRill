@@ -17,7 +17,7 @@
 - 新しく入れたあと、使用データを送るかどうかをアプリが 1 回だけ聞きます。すでに入れている人の設定はそのままです。
 - 上りの上限が回線の速さよりずっと低いまま止まったとき(速い回線へ移ったときなど)、高めの上限を試し、遅れを増やさずに速くなるならそのまま使うようにしました。
 ]]></description>
-            <enclosure url="https://github.com/Narcissus-tazetta/PaceRill/releases/download/v0.2.1/PaceRill-macos-v0.2.1.zip" length="3927652" type="application/octet-stream" sparkle:edSignature="WBvX3rBER3LMTPVHAmUbfpa5GduLje+CdYhLpNCOm35JVPnx7bHRZbTTR/oxnELQl17cR0ll3K5abrQOKvLRBw=="/>
+            <enclosure url="https://github.com/Narcissus-tazetta/PaceRill/releases/download/v0.2.1/PaceRill-update-v0.2.1.zip" length="3927652" type="application/octet-stream" sparkle:edSignature="WBvX3rBER3LMTPVHAmUbfpa5GduLje+CdYhLpNCOm35JVPnx7bHRZbTTR/oxnELQl17cR0ll3K5abrQOKvLRBw=="/>
         </item>
         <item>
             <title>0.2.0</title>
@@ -46,7 +46,7 @@ Requires macOS 26 or later. Tested only on Apple Silicon. Install with the one-l
 
 macOS 26 以上が必要です。動作確認は Apple Silicon のみです。公開ページの 1 行のコマンドで入れられます。
 ]]></description>
-            <enclosure url="https://github.com/Narcissus-tazetta/PaceRill/releases/download/v0.2.0/PaceRill-macos-v0.2.0.zip" length="3917676" type="application/octet-stream" sparkle:edSignature="n+yddYwbA33S+OgIUQ2PvjsgxXls7CSmDyaBiKVzjsju+9akudCz4OW07lvlcS0Zt+IFQ1ekPdX9Jf9KBynDBA=="/>
+            <enclosure url="https://github.com/Narcissus-tazetta/PaceRill/releases/download/v0.2.0/PaceRill-update-v0.2.0.zip" length="3917676" type="application/octet-stream" sparkle:edSignature="n+yddYwbA33S+OgIUQ2PvjsgxXls7CSmDyaBiKVzjsju+9akudCz4OW07lvlcS0Zt+IFQ1ekPdX9Jf9KBynDBA=="/>
         </item>
     </channel>
 </rss>
