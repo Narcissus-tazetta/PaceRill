@@ -3,6 +3,21 @@
     <channel>
         <title>PaceRill</title>
         <item>
+            <title>0.2.2</title>
+            <pubDate>Tue, 08 Dec 2026 01:11:21 +0000</pubDate>
+            <link>https://github.com/Narcissus-tazetta/PaceRill</link>
+            <sparkle:version>202</sparkle:version>
+            <sparkle:shortVersionString>0.2.2</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <description sparkle:format="markdown"><![CDATA[- If you share usage data, it now also says why PaceRill measured delay at your router instead of further along your provider's line (for example, the network has no IPv6). This helps make PaceRill work better on networks like yours.
+- The zip attached to each release is now named PaceRill-update-…zip. It is only for automatic updates; to install, use PaceRill.pkg.
+
+- 使用データを送っている場合、遅れを回線の先の機器ではなくルーターで測った理由(ネットワークに IPv6 が無いなど)も送るようにしました。こうした環境でもよく効くようにするために使います。
+- リリースに付いている zip の名前を PaceRill-update-…zip に変えました。自動更新のためのファイルです。入れるときは PaceRill.pkg を使ってください。
+]]></description>
+            <enclosure url="https://github.com/Narcissus-tazetta/PaceRill/releases/download/v0.2.2/PaceRill-update-v0.2.2.zip" length="3929192" type="application/octet-stream" sparkle:edSignature="FBrK0FoL63hfb+8DcvZVINhXY6/Abe5yKCL3H5cqBBXO4NRWOZzLDSPkaWeAbQ3nJXa0iEYEMo3pVKDGuJ5rBw=="/>
+        </item>
+        <item>
             <title>0.2.1</title>
             <pubDate>Sat, 05 Dec 2026 12:09:06 +0000</pubDate>
             <link>https://github.com/Narcissus-tazetta/PaceRill</link>
