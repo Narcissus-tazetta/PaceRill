@@ -9,7 +9,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
 VERSION="${1:?version required (X.Y.Z)}"
 TOOL="$repo/pacerill-app/.build/artifacts/sparkle/Sparkle/bin/generate_appcast"
-ZIP="$here/out/PaceRill-macos-v$VERSION.zip"
+ZIP="$here/out/PaceRill-update-v$VERSION.zip"
 NOTES="$repo/release-notes/v$VERSION.md"
 APPCAST="${APPCAST_PATH:-$repo/docs/appcast.xml}"
 REPO_URL="https://github.com/Narcissus-tazetta/PaceRill"
@@ -23,7 +23,7 @@ STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 cp "$ZIP" "$STAGE/"
 # generate_appcast takes a same-named file with another extension as that archive's release notes.
-cp "$NOTES" "$STAGE/PaceRill-macos-v$VERSION.md"
+cp "$NOTES" "$STAGE/PaceRill-update-v$VERSION.md"
 # An existing appcast keeps its items; the new one is added.
 [[ -f "$APPCAST" ]] && cp "$APPCAST" "$STAGE/appcast.xml"
 

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds the release files into dist/public/out/:
-#   PaceRill-macos-vX.Y.Z.zip   the app with the daemon inside (Sparkle's update archive)
+#   PaceRill-update-vX.Y.Z.zip  the app with the daemon inside (Sparkle's update archive)
 #   PaceRill.pkg                the installer (unsigned). The name has no version, so that
 #                               releases/latest/download/PaceRill.pkg always points at the newest
 #   uninstall.sh                the same uninstaller the app carries
@@ -10,7 +10,7 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 VERSION="${1:?version required (X.Y.Z)}"
 OUT="$here/out"
-ZIP="$OUT/PaceRill-macos-v$VERSION.zip"
+ZIP="$OUT/PaceRill-update-v$VERSION.zip"
 PKG="$OUT/PaceRill.pkg"
 
 rm -rf "$OUT"

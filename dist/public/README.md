@@ -6,7 +6,7 @@ Releases are built by the `release` GitHub Actions workflow and distributed as a
 
 | Output | Purpose |
 | --- | --- |
-| `PaceRill-macos-vX.Y.Z.zip` | The app with the daemon inside. Sparkle's update archive |
+| `PaceRill-update-vX.Y.Z.zip` | The app with the daemon inside. Sparkle's update archive, not for people to open (they would get the app without the daemon) |
 | `PaceRill.pkg` | The installer (English and Japanese pages, scripts in `pkg/scripts/`). Unversioned name, so `releases/latest/download/PaceRill.pkg` is always the newest. Gatekeeper rejects it until the user allows it in System Settings |
 | `uninstall.sh` | The same uninstaller the app carries |
 | `docs/appcast.xml` | Sparkle feed, committed to `main` and read from `raw.githubusercontent.com` |
