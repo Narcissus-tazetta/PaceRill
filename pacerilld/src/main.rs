@@ -158,6 +158,36 @@ struct Status {
     safety_off: Option<String>,
 }
 
+impl Status {
+    fn clear_measurements(&mut self) {
+        self.shaping = false;
+        self.signal = false;
+        self.gw_rtt_ms = None;
+        self.hop_rtt_ms = None;
+        self.cap_mbps = 0.0;
+        self.tx_mbps = 0.0;
+        self.rx_mbps = 0.0;
+        self.rtt_ms = None;
+        self.base_ms = None;
+        self.q_ms = None;
+        self.margin_ms = None;
+        self.action = None;
+        self.cut_feedback = None;
+        self.base_src = None;
+        self.trial = false;
+        self.paused = false;
+        self.probe_rtt_ms = None;
+        self.probe_drained = None;
+        self.down.shaping = false;
+        self.down.cap_mbps = None;
+        self.down.base_ms = None;
+        self.down.margin_ms = None;
+        self.down.action = None;
+        self.down.cut_feedback = None;
+        self.holdout = false;
+    }
+}
+
 /// The first ISP hop is the default signal: its RTT also covers the queue between the home router
 /// and the line, which the gateway's RTT misses. Uploading to speed.cloudflare.com at ~175 Mbps
 /// put +38–58 ms on the first ISP hop but only +24–31 ms on the gateway, and under auto control
@@ -957,6 +987,7 @@ fn main_loop(
     let mut up_stretch = holdout::Stretch::default();
     let mut down_stretch = holdout::Stretch::default();
     let mut tick: u32 = 0;
+    let mut route_available = true;
     let mut last_signal = true;
     let mut next = Instant::now();
     while !term.load(Ordering::Relaxed) {
@@ -1017,7 +1048,10 @@ fn main_loop(
 
         if tick.is_multiple_of(ROUTE_CHECK_TICKS) {
             hb.beat(Phase::Route);
-            match route_now() {
+            let route = route_now();
+            let route_was_available = route_available;
+            route_available = route.is_ok();
+            match route {
                 Ok(r) if r != link.route => {
                     // A different network has a different bottleneck: relearn from scratch.
                     shaper.disable()?;
@@ -1034,24 +1068,49 @@ fn main_loop(
                 Ok(_) => {}
                 Err(e) => {
                     // No default route (Wi-Fi off or reassociating): nothing to shape.
-                    eprintln!("pacerilld: {e}; shaping paused");
-                    shaper.disable()?;
-                    link.ctrl.reset_cut_feedback();
+                    if route_was_available {
+                        eprintln!("pacerilld: {e}; shaping paused");
+                    }
                     if let Some(o) = obs.as_deref_mut() {
                         o.shaping_paused(&format!("no default route: {e}"));
                     }
-                    continue;
                 }
             }
         }
-        let (tx, rx) = match link.rates() {
-            Ok(v) => v,
-            Err(e) => {
-                eprintln!("pacerilld: {e}; shaping paused");
+        // Interface counters can remain readable after the default route disappears.
+        let rates = route_available.then(|| link.rates());
+        let (tx, rx) = match rates {
+            Some(Ok(v)) => v,
+            failure => {
                 shaper.disable()?;
                 link.ctrl.reset_cut_feedback();
-                if let Some(o) = obs.as_deref_mut() {
-                    o.shaping_paused("interface counters unreadable");
+                link.down.reset_cut_feedback();
+                link.samples.clear();
+                pending = None;
+                down_busy_at = f64::NEG_INFINITY;
+                up_stretch.end();
+                down_stretch.end();
+                busy.store(false, Ordering::Relaxed);
+                let mut s = shared.lock().unwrap();
+                let mode = s.mode;
+                let down_mode = s.down_mode;
+                let report = s.reporter.as_ref().map(|r| r.summary());
+                let safety_off = s.safety_off.clone();
+                if let Some(st) = s.status.as_mut() {
+                    st.clear_measurements();
+                    st.t = start.elapsed().as_secs_f64();
+                    st.wall = wall_now();
+                    st.mode = mode;
+                    st.down.mode = down_mode;
+                    st.report = report;
+                    st.safety_off = safety_off;
+                }
+                drop(s);
+                if let Some(Err(e)) = failure {
+                    eprintln!("pacerilld: {e}; shaping paused");
+                    if let Some(o) = obs.as_deref_mut() {
+                        o.shaping_paused("interface counters unreadable");
+                    }
                 }
                 continue;
             }
