@@ -3,6 +3,21 @@
     <channel>
         <title>PaceRill</title>
         <item>
+            <title>0.2.3</title>
+            <pubDate>Mon, 14 Dec 2026 02:37:10 +0000</pubDate>
+            <link>https://github.com/Narcissus-tazetta/PaceRill</link>
+            <sparkle:version>203</sparkle:version>
+            <sparkle:shortVersionString>0.2.3</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <description sparkle:format="markdown"><![CDATA[- When the Mac loses its connection, PaceRill now stays paused until it is back, and no longer shows readings from before the drop.
+- If you share usage data: on networks where PaceRill can't find your provider's first device, it now also sends whether the first four devices on the way answer, how fast, and what kind of address each has (never the address). This is to make PaceRill work better on such networks. You can turn sharing off with Share Usage Data in the menu.
+
+- Mac の接続が切れているあいだは、戻るまで制御を一時停止し、切れる前の値を表示しないようにしました。
+- 使用データを送っている場合: プロバイダーの最初の機器が見つからない回線では、途中の 4 台目までが応答するか、その遅れ、アドレスの種類も送るようになりました(アドレスそのものは送りません)。こうした回線でもよく効くようにするためです。送信はメニューの「使用データを送信」でオフにできます。
+]]></description>
+            <enclosure url="https://github.com/Narcissus-tazetta/PaceRill/releases/download/v0.2.3/PaceRill-update-v0.2.3.zip" length="3958699" type="application/octet-stream" sparkle:edSignature="KPtrkpVhgXNlYYjNFluzLU4rOU9bUApEjFoM4XOYZ847da2tRmaCCXfNNeaigmQ+Pop1ijX4ys443QGSMex1Dg=="/>
+        </item>
+        <item>
             <title>0.2.2</title>
             <pubDate>Tue, 08 Dec 2026 01:11:21 +0000</pubDate>
             <link>https://github.com/Narcissus-tazetta/PaceRill</link>
@@ -33,35 +48,6 @@
 - 上りの上限が回線の速さよりずっと低いまま止まったとき(速い回線へ移ったときなど)、高めの上限を試し、遅れを増やさずに速くなるならそのまま使うようにしました。
 ]]></description>
             <enclosure url="https://github.com/Narcissus-tazetta/PaceRill/releases/download/v0.2.1/PaceRill-update-v0.2.1.zip" length="3927652" type="application/octet-stream" sparkle:edSignature="WBvX3rBER3LMTPVHAmUbfpa5GduLje+CdYhLpNCOm35JVPnx7bHRZbTTR/oxnELQl17cR0ll3K5abrQOKvLRBw=="/>
-        </item>
-        <item>
-            <title>0.2.0</title>
-            <pubDate>Sat, 28 Nov 2026 13:51:18 +0000</pubDate>
-            <link>https://github.com/Narcissus-tazetta/PaceRill</link>
-            <sparkle:version>200</sparkle:version>
-            <sparkle:shortVersionString>0.2.0</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
-            <description sparkle:format="markdown"><![CDATA[First public release.
-
-- Keeps downloads, web pages, apps and calls responsive while a large upload runs, by slowing uploads, and large downloads, only as much as your network needs.
-- Menu bar menu with the current state, a 5-minute graph, and Automatic / Off / fixed-limit modes.
-- Optional usage data, sent once a day. While it is on, about 1 in 10 large uploads and downloads is left uncontrolled for comparison, and the menu says so. Turn it off any time from the menu.
-- Updates itself, and the menu can uninstall everything.
-- English and Japanese, following your Mac's language.
-
-Requires macOS 26 or later. Tested only on Apple Silicon. Install with the one-line command on the website.
-
-初めての公開版です。
-
-- 大きなアップロード中も、ダウンロード・Web ページ・アプリ・通話の反応を守ります。上りと大きな下りは回線に必要なぶんだけ絞ります。
-- メニューバーで状態と直近 5 分のグラフを見られ、自動・オフ・固定上限を切り替えられます。
-- 使用データの送信(1 日 1 回、任意)。オンのあいだは効果を比べるため大きな上りと下りのおよそ 1 割を制御せず、そのことをメニューに表示します。メニューからいつでもオフにできます。
-- 自動で更新され、メニューから全部アンインストールできます。
-- Mac の言語に合わせて英語か日本語で表示します。
-
-macOS 26 以上が必要です。動作確認は Apple Silicon のみです。公開ページの 1 行のコマンドで入れられます。
-]]></description>
-            <enclosure url="https://github.com/Narcissus-tazetta/PaceRill/releases/download/v0.2.0/PaceRill-update-v0.2.0.zip" length="3917676" type="application/octet-stream" sparkle:edSignature="n+yddYwbA33S+OgIUQ2PvjsgxXls7CSmDyaBiKVzjsju+9akudCz4OW07lvlcS0Zt+IFQ1ekPdX9Jf9KBynDBA=="/>
         </item>
     </channel>
 </rss>
