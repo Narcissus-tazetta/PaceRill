@@ -349,6 +349,11 @@ impl Aggregator {
         self.event(wall, "link", detail, out);
     }
 
+    /// `probes::ipv4_path` of the network just joined.
+    pub fn ipv4_path(&mut self, wall: f64, detail: Value, out: &mut Vec<Emit>) {
+        self.event(wall, "ipv4_path", detail, out);
+    }
+
     /// Reported once per stretch of paused ticks, not on every tick of it.
     pub fn shaping_paused(&mut self, wall: f64, why: &str, out: &mut Vec<Emit>) {
         if !self.paused_reported {
@@ -822,6 +827,12 @@ impl Observer {
     pub fn link(&mut self, detail: Value) {
         let mut out = Vec::new();
         self.agg.link(crate::wall_now(), detail, &mut out);
+        self.dispatch(out);
+    }
+
+    pub fn ipv4_path(&mut self, detail: Value) {
+        let mut out = Vec::new();
+        self.agg.ipv4_path(crate::wall_now(), detail, &mut out);
         self.dispatch(out);
     }
 

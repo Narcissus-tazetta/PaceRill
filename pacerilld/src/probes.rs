@@ -5,7 +5,7 @@
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io;
-use std::net::{SocketAddr, TcpStream};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -402,9 +402,158 @@ pub fn host_info() -> Value {
     })
 }
 
+/// What kind of network an address belongs to, recorded in place of the address.
+fn v4_kind(a: Ipv4Addr) -> &'static str {
+    let [first, second, ..] = a.octets();
+    if a.is_private() {
+        // The range tells home gear from the provider's when both are private.
+        match first {
+            10 => "private_10",
+            172 => "private_172",
+            _ => "private_192",
+        }
+    } else if first == 100 && (64..128).contains(&second) {
+        "cgnat"
+    } else if a.is_link_local() {
+        "link_local"
+    } else {
+        "public"
+    }
+}
+
+/// `traceroute -n` output as (TTL, first router that answered).
+fn parse_traceroute(text: &str) -> Vec<(u32, Option<Ipv4Addr>)> {
+    text.lines()
+        .filter_map(|l| {
+            let mut words = l.split_whitespace();
+            let ttl = words.next()?.parse().ok()?;
+            Some((ttl, words.find_map(|w| w.parse().ok())))
+        })
+        .collect()
+}
+
+/// (replies, fastest and mean RTT in ms) from `ping -q`; no RTTs when nothing answered.
+fn parse_ping(text: &str) -> Option<(u32, Option<(f64, f64)>)> {
+    let received = text
+        .lines()
+        .find_map(|l| l.split_once(" packets transmitted, "))?
+        .1
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()?;
+    let rtt = text
+        .lines()
+        .find_map(|l| l.strip_prefix("round-trip "))
+        .and_then(|l| {
+            let mut v = l.split_once(" = ")?.1.split('/');
+            Some((v.next()?.parse().ok()?, v.next()?.parse().ok()?))
+        });
+    Some((received, rtt))
+}
+
+fn ipv4_hops(iface: &str, gateway: Ipv4Addr) -> io::Result<Vec<Value>> {
+    let trace = run(
+        "/usr/sbin/traceroute",
+        &[
+            "-I", "-n", "-q", "2", "-m", "4", "-w", "1", "-i", iface, "1.1.1.1",
+        ],
+    )?;
+    let mut hops = Vec::new();
+    for (ttl, addr) in parse_traceroute(&trace) {
+        let Some(addr) = addr else {
+            hops.push(json!({ "ttl": ttl, "kind": null }));
+            continue;
+        };
+        // Not `run`: ping exits with an error when nothing answers, which is a result here.
+        let out = Command::new("/sbin/ping")
+            .args(["-n", "-q", "-c", "5", "-i", "0.2", "-t", "3", "-b", iface])
+            .arg(addr.to_string())
+            .output()?;
+        let (echo, rtt) = parse_ping(&String::from_utf8_lossy(&out.stdout)).ok_or_else(|| {
+            io::Error::other(format!(
+                "ping failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))
+        })?;
+        hops.push(json!({
+            "ttl": ttl,
+            "kind": v4_kind(addr),
+            "gateway": addr == gateway,
+            "echo": echo,
+            "rtt_min_ms": rtt.map(|r| r.0),
+            "rtt_avg_ms": rtt.map(|r| r.1),
+        }));
+    }
+    Ok(hops)
+}
+
+/// Which of the first IPv4 routers answer and how fast, for networks where the IPv6 hop search
+/// found none: what an IPv4 fallback would have to work with. No address is recorded. Takes up to
+/// about 20 s, and runs other processes so as not to open a second ICMPv4 socket in this one
+/// (see `ping::Pinger`).
+pub fn ipv4_path(iface: &str, gateway: Ipv4Addr) -> Value {
+    match ipv4_hops(iface, gateway) {
+        Ok(hops) => json!({ "hops": hops }),
+        Err(e) => json!({ "error": e.to_string() }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn traceroute_lines_give_ttl_and_first_router() {
+        let t = "traceroute to 1.1.1.1 (1.1.1.1), 4 hops max\n \
+                 1  192.168.0.1  5.4 ms  4.9 ms\n 2  * *\n 3  * 100.64.1.1  5.3 ms\n    10.0.0.9  6 ms\n";
+        assert_eq!(
+            parse_traceroute(t),
+            vec![
+                (1, Some(Ipv4Addr::new(192, 168, 0, 1))),
+                (2, None),
+                (3, Some(Ipv4Addr::new(100, 64, 1, 1))),
+            ]
+        );
+    }
+
+    #[test]
+    fn ping_summary_with_and_without_replies() {
+        let ok = "--- x ping statistics ---\n5 packets transmitted, 4 packets received, 20.0% packet loss\nround-trip min/avg/max/stddev = 5.1/6.8/9.3/1.3 ms\n";
+        assert_eq!(parse_ping(ok), Some((4, Some((5.1, 6.8)))));
+        let none = "5 packets transmitted, 0 packets received, 100.0% packet loss\n";
+        assert_eq!(parse_ping(none), Some((0, None)));
+        assert_eq!(parse_ping(""), None);
+    }
+
+    #[test]
+    fn address_kinds() {
+        let kind = |s: &str| v4_kind(s.parse().unwrap());
+        assert_eq!(kind("10.1.2.3"), "private_10");
+        assert_eq!(kind("172.16.0.1"), "private_172");
+        assert_eq!(kind("192.168.1.1"), "private_192");
+        assert_eq!(kind("100.127.0.1"), "cgnat");
+        assert_eq!(kind("100.128.0.1"), "public");
+        assert_eq!(kind("169.254.1.1"), "link_local");
+    }
+
+    /// Sends real probes beside the gateway pinger, whose replies must keep arriving:
+    /// `cargo test ipv4_path_live -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn ipv4_path_live() {
+        let route = crate::net::default_route().unwrap();
+        let p = crate::ping::Pinger::start(route.gateway.into(), 0.5).unwrap();
+        let from = Instant::now();
+        let v = ipv4_path(&route.iface, route.gateway);
+        let to = Instant::now() - Duration::from_millis(500);
+        let (answered, lost) = p.sent_between(from, to);
+        println!(
+            "{v}\ngateway pings during the probe: {} answered, {lost} lost",
+            answered.len()
+        );
+        assert!(answered.len() > lost * 9);
+    }
 
     const WIFI: &str = "\
 Wi-Fi:

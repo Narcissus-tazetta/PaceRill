@@ -58,7 +58,7 @@ sudo launchd/uninstall.sh
 | `idle` | 待機: RTT と ping の分布・損失、遅れの山の周期（AWDL など）、信号の途切れ、tick の遅れ、ISP 機器を信号にできていない理由（`hop_why`、`upload`・`download` にもある） |
 | `wifi` | 2 種類ある。`source: corewlan`（5 分ごと・上りの区間の前後）は PHY、チャンネル・帯域・幅、電波強度・ノイズ、送信レート・電力で、スキャンしない。`source: system_profiler`（30 分ごと、上りの区間中は行わない）は MCS、近所の Wi-Fi の数と同じチャンネルの数を足す。SSID は読まない。後者はスキャンが約 9 秒かかり、その間ゲートウェイへの ping の約 3 割が 20 ms 超になる（2026-11-23 実測）ため、その区間と終了後 1.5 秒に送った ping は遅れの統計に入れない |
 | `sample` | 1 分ごと（上りの区間中を除く）: 電源・低電力モード・CPU 速度制限、負荷、AWDL の稼働、インターフェースのエラー、接続時間 |
-| `event` | モード・信号・信号源の変化、スリープや停止による tick の空き（`gap`）、ネットワーク変更、制御の一時停止、`link`（ネットワークに入った時と ISP 機器が見つかった時の、信号源・ISP 機器の IPv6 先頭 32 ビット `hop_prefix32`・探索失敗の理由） |
+| `event` | モード・信号・信号源の変化、スリープや停止による tick の空き（`gap`）、ネットワーク変更、制御の一時停止、`link`（ネットワークに入った時と ISP 機器が見つかった時の、信号源・ISP 機器の IPv6 先頭 32 ビット `hop_prefix32`・探索失敗の理由）、`ipv4_path`（IPv6 の探索で ISP 機器が見つからないネットワークで、起動ごとに 1 回、IPv4 の 1〜4 段目を `traceroute -I` と `ping` で調べた結果。段ごとのアドレスの種類 `kind`（`private_10`・`private_172`・`private_192`・`cgnat`・`link_local`・`public`、無応答は null）・ゲートウェイかどうか・ping 5 回の応答数 `echo` と RTT。開始時に転送中だったかは `busy`。アドレスは記録しない） |
 
 `hop_why` は ISP 機器を探している（自動）のにゲートウェイを信号にしている間だけ入る。`no_ipv6_route`（IPv6 の経路が無い）、`no_time_exceeded`（ホップ数制限 2・3 の echo に Time Exceeded が返らない）、`no_echo`（見つけた機器が echo に答えない）、`search_error`（探索の失敗）、`hop_stopped_answering`（使っていた機器が答えなくなった）のいずれか。ISP 機器を使えているとき、探索を切っているときは null。
 

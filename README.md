@@ -38,7 +38,7 @@ The menu follows your Mac's language (English or Japanese).
 
 Only if you agree when the app asks after installation. You can turn it on or off at any time from the menu.
 
-- Once a day, a summary of the day's measurements is sent: delays to the router and the provider's first device, traffic volume, the limit PaceRill chose, Wi-Fi channel, signal strength and the number of nearby networks, names of uploading apps (uncommon apps are replaced by a code), power state, Mac model and macOS version.
+- Once a day, a summary of the day's measurements is sent: delays to the router and the provider's first device (where that device can't be found, also whether the first four devices on the way answer, how fast, and what kind of address each has, never the address), traffic volume, the limit PaceRill chose, Wi-Fi channel, signal strength and the number of nearby networks, names of uploading apps (uncommon apps are replaced by a code), power state, Mac model and macOS version.
 - Never sent: what you send or receive, sites you visit, Wi-Fi names, IP or MAC addresses.
 - While sharing is on, about 1 in 10 large uploads and downloads is left uncontrolled to compare with and without PaceRill. The menu shows when this happens. With sharing off, everything is controlled.
 

@@ -24,7 +24,7 @@ use serde::Serialize;
 use serde_json::json;
 use session::{Session, SessionClock};
 use shaper::Shaper;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv6Addr};
@@ -897,6 +897,45 @@ fn link_detail(link: &Link) -> serde_json::Value {
     })
 }
 
+/// Runs `probes::ipv4_path` once per network and run, off the control loop.
+#[derive(Default)]
+struct PathProbe {
+    done: HashSet<String>,
+    running: Option<(String, Receiver<serde_json::Value>)>,
+}
+
+impl PathProbe {
+    /// `busy`: a transfer was running when the probe started, so its RTTs may include a queue.
+    fn step(&mut self, link: &Link, busy: bool, obs: &mut Observer) {
+        if let Some((key, rx)) = &self.running {
+            match rx.try_recv() {
+                Ok(v) if *key == link.key => obs.ipv4_path(v),
+                // The network changed under the probe: try again when it comes back.
+                Ok(_) => {
+                    self.done.remove(key);
+                }
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => panic!("IPv4 path probe thread panicked"),
+            }
+            self.running = None;
+            return;
+        }
+        let no_hop = link.hop_sel == HopSel::Auto
+            && link.hop_why.is_some_and(|w| w != "hop_stopped_answering");
+        if no_hop && self.done.insert(link.key.clone()) {
+            let (tx, rx) = mpsc::channel();
+            let (iface, gateway) = (link.route.iface.clone(), link.route.gateway);
+            thread::spawn(move || {
+                // The receiver is gone when the daemon is stopping.
+                let mut v = probes::ipv4_path(&iface, gateway);
+                v["busy"] = json!(busy);
+                let _ = tx.send(v);
+            });
+            self.running = Some((link.key.clone(), rx));
+        }
+    }
+}
+
 enum Wait {
     Link(Box<Link>),
     Stop,
@@ -988,6 +1027,7 @@ fn main_loop(
     let mut down_stretch = holdout::Stretch::default();
     let mut tick: u32 = 0;
     let mut route_available = true;
+    let mut path_probe = PathProbe::default();
     let mut last_signal = true;
     let mut next = Instant::now();
     while !term.load(Ordering::Relaxed) {
@@ -1116,6 +1156,9 @@ fn main_loop(
             }
         };
         hb.beat(Phase::Signal);
+        if let Some(o) = obs.as_deref_mut() {
+            path_probe.step(&link, busy.load(Ordering::Relaxed), o);
+        }
         let hop_sel = shared.lock().unwrap().hop_sel;
         if hop_sel != link.hop_sel {
             link.set_hop(hop_sel)?;
