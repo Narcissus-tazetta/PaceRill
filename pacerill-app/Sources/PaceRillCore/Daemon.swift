@@ -174,6 +174,12 @@ public enum Daemon {
         try command(on ? "report on" : "report off")
     }
 
+    /// The answer to the question whose text names downloading apps (`share.body`). Only this lets
+    /// the daemon send their names; the menu item shows no text, so it uses `setReport`.
+    public static func answerShareQuestion(_ on: Bool) throws {
+        try command(on ? "report on download-apps" : "report off")
+    }
+
     /// Sends a command whose reply is `{"ok":true}` or `{"error":…}`.
     static func command(_ cmd: String) throws {
         let reply = try request(cmd)

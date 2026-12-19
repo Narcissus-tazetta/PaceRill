@@ -24,7 +24,7 @@ use serde::Serialize;
 use serde_json::json;
 use session::{Session, SessionClock};
 use shaper::Shaper;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv6Addr};
@@ -85,6 +85,7 @@ struct DownStatus {
     margin_ms: Option<f64>,
     action: Option<Action>,
     cut_feedback: Option<CutFeedback>,
+    trial: bool,
 }
 
 /// An upload's ACKs arrive through the download pipe too: about 2% of its rate in bytes. A
@@ -107,6 +108,9 @@ const DOWN_HOLD_S: f64 = 3.0;
 /// 68 / 75 / 84 / 87% of the download at targets 3 / 5 / 7 / 10 ms with +0.6 / +1.9 / +3.6 / +2 ms
 /// (bench/data/dl_target*_1128.jsonl). 7 ms is the smallest that keeps the 80% the user asked for.
 const DOWN_TARGET_MS: f64 = 7.0;
+
+/// What an unanswered ping counts as in a signal window: an answer this late is a deep queue.
+const LOST_MS: f64 = 1000.0;
 
 #[derive(Clone, Serialize)]
 struct Status {
@@ -184,6 +188,7 @@ impl Status {
         self.down.margin_ms = None;
         self.down.action = None;
         self.down.cut_feedback = None;
+        self.down.trial = false;
         self.holdout = false;
     }
 }
@@ -659,6 +664,7 @@ struct Link {
     /// Newest ping already copied to `Shared::raw`, per pinger.
     raw_gw: Instant,
     raw_hop: Instant,
+    raw_hop4: Instant,
     /// While the gateway is the signal under `HopSel::Auto`, the hop is searched for again.
     retry_at: Instant,
     retry_wait: Duration,
@@ -667,8 +673,17 @@ struct Link {
     search: Option<Receiver<io::Result<Result<Ipv6Addr, ping::NoHop>>>>,
 }
 
-/// Per network, kept while the daemon runs: upload cap, download cap, highest upload rate seen.
-type Learned = HashMap<String, (f64, f64, f64)>;
+/// Per network, kept while the daemon runs.
+type Learned = HashMap<String, Caps>;
+
+#[derive(Clone, Copy)]
+struct Caps {
+    up: f64,
+    down: f64,
+    /// Highest rates seen, by which a trial knows that a cap is stuck low.
+    up_peak: f64,
+    down_peak: f64,
+}
 
 impl Link {
     fn new(route: Route, hop_sel: HopSel, learned: &Learned) -> io::Result<Link> {
@@ -686,6 +701,7 @@ impl Link {
             samples: VecDeque::new(),
             raw_gw: Instant::now(),
             raw_hop: Instant::now(),
+            raw_hop4: Instant::now(),
             retry_at: Instant::now() + HOP_RETRY,
             retry_wait: HOP_RETRY,
             hop_since: None,
@@ -695,31 +711,38 @@ impl Link {
         link.set_hop(hop_sel)?;
         // After the hop search the gateway has been pinged, so its ARP entry exists.
         link.key = net::network_key(&link.route);
-        if let Some(&(up, down, peak)) = learned.get(&link.key) {
+        if let Some(&caps) = learned.get(&link.key) {
             eprintln!(
                 "pacerilld: known network, starting from caps {:.0} / {:.0} Mbps",
-                up / 1e6,
-                down / 1e6
+                caps.up / 1e6,
+                caps.down / 1e6
             );
-            link.ctrl = Controller::with_cap(Params::default(), up);
-            link.ctrl.set_peak_tx(peak);
-            link.down = Controller::with_cap(Params::download(), down);
+            link.start_from(caps);
         }
         Ok(link)
     }
 
-    fn learned(&self) -> (f64, f64, f64) {
-        (self.ctrl.cap(), self.down.cap(), self.ctrl.peak_tx())
+    fn learned(&self) -> Caps {
+        Caps {
+            up: self.ctrl.cap(),
+            down: self.down.cap(),
+            up_peak: self.ctrl.peak_tx(),
+            down_peak: self.down.peak_tx(),
+        }
+    }
+
+    fn start_from(&mut self, caps: Caps) {
+        self.ctrl = Controller::with_cap(Params::default(), caps.up);
+        self.ctrl.set_peak_tx(caps.up_peak);
+        self.down = Controller::with_cap(Params::download(), caps.down);
+        self.down.set_peak_tx(caps.down_peak);
     }
 
     /// A new signal has its own baseline, so the controllers start over, but the caps describe the
     /// link and are kept: the ISP hop stopping to answer for a moment used to throw away the cap
     /// (twice, gateway and back) about 7 times a day at home.
     fn restart_controllers(&mut self) {
-        let peak = self.ctrl.peak_tx();
-        self.ctrl = Controller::with_cap(Params::default(), self.ctrl.cap());
-        self.ctrl.set_peak_tx(peak);
-        self.down = Controller::with_cap(Params::download(), self.down.cap());
+        self.start_from(self.learned());
     }
 
     fn set_hop(&mut self, sel: HopSel) -> io::Result<()> {
@@ -897,19 +920,37 @@ fn link_detail(link: &Link) -> serde_json::Value {
     })
 }
 
-/// Runs `probes::ipv4_path` once per network and run, off the control loop.
+/// Runs `probes::ipv4_path` once per network and run, off the control loop, then has the hop it
+/// found pinged beside the gateway. That hop is only recorded: whether it shows a queue the gateway
+/// misses, as the IPv6 hop does, is what the records are to tell.
 #[derive(Default)]
 struct PathProbe {
-    done: HashSet<String>,
-    running: Option<(String, Receiver<serde_json::Value>)>,
+    /// None until the probe of that network is back, or when it found no usable hop.
+    done: HashMap<String, Option<probes::V4Hop>>,
+    running: Option<(String, Receiver<probes::Ipv4Path>)>,
 }
 
 impl PathProbe {
     /// `busy`: a transfer was running when the probe started, so its RTTs may include a queue.
-    fn step(&mut self, link: &Link, busy: bool, obs: &mut Observer) {
+    /// `shared`: the records leave this Mac. The hop's pings serve nothing else, so someone else's
+    /// router is not pinged all day without it.
+    fn step(&mut self, link: &Link, busy: bool, shared: bool, obs: &mut Observer) {
+        let no_hop = link.hop_sel == HopSel::Auto
+            && link.hop_why.is_some_and(|w| w != "hop_stopped_answering");
+        // Under a VPN the pings would leave through the tunnel, not on the path that was probed.
+        let side = self
+            .done
+            .get(&link.key)
+            .copied()
+            .flatten()
+            .filter(|_| shared && no_hop && link.route.tunnel.is_none());
+        link.pinger.set_side(side.map(|h| h.addr));
         if let Some((key, rx)) = &self.running {
             match rx.try_recv() {
-                Ok(v) if *key == link.key => obs.ipv4_path(v),
+                Ok(p) if *key == link.key => {
+                    self.done.insert(key.clone(), p.hop);
+                    obs.ipv4_path(p.record);
+                }
                 // The network changed under the probe: try again when it comes back.
                 Ok(_) => {
                     self.done.remove(key);
@@ -920,16 +961,15 @@ impl PathProbe {
             self.running = None;
             return;
         }
-        let no_hop = link.hop_sel == HopSel::Auto
-            && link.hop_why.is_some_and(|w| w != "hop_stopped_answering");
-        if no_hop && self.done.insert(link.key.clone()) {
+        if no_hop && !self.done.contains_key(&link.key) {
+            self.done.insert(link.key.clone(), None);
             let (tx, rx) = mpsc::channel();
             let (iface, gateway) = (link.route.iface.clone(), link.route.gateway);
             thread::spawn(move || {
                 // The receiver is gone when the daemon is stopping.
-                let mut v = probes::ipv4_path(&iface, gateway);
-                v["busy"] = json!(busy);
-                let _ = tx.send(v);
+                let mut p = probes::ipv4_path(&iface, gateway);
+                p.record["busy"] = json!(busy);
+                let _ = tx.send(p);
             });
             self.running = Some((link.key.clone(), rx));
         }
@@ -1048,6 +1088,7 @@ fn main_loop(
         }
         let mut obs_gw: Vec<(f64, Option<f64>)> = Vec::new();
         let mut obs_hop: Vec<(f64, Option<f64>)> = Vec::new();
+        let mut obs_hop4: Vec<(f64, Option<f64>)> = Vec::new();
 
         {
             let now = Instant::now();
@@ -1068,6 +1109,14 @@ fn main_loop(
                 }
                 new.extend(hop.into_iter().map(|(t, ms)| ("hop", t, ms)));
             }
+            let hop4 = link.pinger.side_settled(link.raw_hop4, RAW_SETTLE);
+            if let Some(&(t, _)) = hop4.last() {
+                link.raw_hop4 = t;
+            }
+            obs_hop4.extend(
+                hop4.into_iter()
+                    .map(|(t, ms)| (wall - (now - t).as_secs_f64(), ms)),
+            );
             let mut s = shared.lock().unwrap();
             for (src, t, ms) in new {
                 let sent = wall - (now - t).as_secs_f64();
@@ -1157,7 +1206,14 @@ fn main_loop(
         };
         hb.beat(Phase::Signal);
         if let Some(o) = obs.as_deref_mut() {
-            path_probe.step(&link, busy.load(Ordering::Relaxed), o);
+            let sharing = observe_only
+                || shared
+                    .lock()
+                    .unwrap()
+                    .reporter
+                    .as_ref()
+                    .is_some_and(|r| r.summary().enabled);
+            path_probe.step(&link, busy.load(Ordering::Relaxed), sharing, o);
         }
         let hop_sel = shared.lock().unwrap().hop_sel;
         if hop_sel != link.hop_sel {
@@ -1168,7 +1224,7 @@ fn main_loop(
             p.window(
                 Duration::from_millis(3200),
                 Duration::from_millis(200),
-                1000.0,
+                LOST_MS,
             )
             .is_none_or(|w| w.answered > 0)
         };
@@ -1188,10 +1244,11 @@ fn main_loop(
             p.window(
                 Duration::from_millis(1200),
                 Duration::from_millis(200),
-                1000.0,
+                LOST_MS,
             )
         };
         let win = rtt_of(link.signal_pinger());
+        let rtt_lost = win.as_ref().is_some_and(|w| w.ms >= LOST_MS);
         let signal = answered(link.signal_pinger());
         if signal != last_signal {
             eprintln!(
@@ -1254,6 +1311,7 @@ fn main_loop(
         let eff = if holdout_up { Mode::Off } else { mode };
         link.ctrl.set_probe_enabled(autoprobe);
         link.ctrl.set_trial_enabled(trial);
+        link.down.set_trial_enabled(trial);
         shaper.set_queue_kb(queue_kb);
         shaper.set_pipe_only(pipe_only);
         shaper.set_noerror(noerror);
@@ -1304,6 +1362,7 @@ fn main_loop(
                 margin_ms: None,
                 action: None,
                 cut_feedback: None,
+                trial: false,
             },
             version: env!("CARGO_PKG_VERSION"),
             holdout: holdout_up || holdout_down,
@@ -1342,6 +1401,8 @@ fn main_loop(
             }
         }
         let mut auto_probe = false;
+        let mut up_trial_end = None;
+        let mut down_trial_end = None;
         let down_cap = match (eff, down_mode) {
             (Mode::Off, _) | (_, DownMode::Off) => None,
             _ if holdout_down => None,
@@ -1351,6 +1412,7 @@ fn main_loop(
                     let d = link.down.step(&Input {
                         t: st.t,
                         rtt_ms: w.ms,
+                        rtt_lost,
                         tx_bps: rx,
                         rx_bps: tx,
                     });
@@ -1358,6 +1420,8 @@ fn main_loop(
                     st.down.margin_ms = Some(d.margin_ms);
                     st.down.action = Some(d.action);
                     st.down.cut_feedback = d.cut_feedback;
+                    st.down.trial = d.trial;
+                    down_trial_end = d.trial_end;
                     d.cap_bps
                 }
                 (None, _) => link.down.cap(),
@@ -1388,6 +1452,7 @@ fn main_loop(
                         let d = link.ctrl.step(&Input {
                             t: st.t,
                             rtt_ms: w.ms,
+                            rtt_lost,
                             tx_bps: tx,
                             rx_bps: rx,
                         });
@@ -1399,6 +1464,7 @@ fn main_loop(
                         st.base_src = Some(d.base_src);
                         auto_probe = d.probe;
                         st.trial = d.trial;
+                        up_trial_end = d.trial_end;
                         d.cap_bps
                     }
                     (None, _) => link.ctrl.cap(),
@@ -1453,11 +1519,14 @@ fn main_loop(
                 rx_mbps: st.rx_mbps,
                 rtt_ms: st.rtt_ms,
                 rtt_complete: win.as_ref().is_some_and(|w| w.lost == 0),
+                rtt_lost,
                 base_ms: st.base_ms,
                 q_ms: st.q_ms,
                 margin_ms: st.margin_ms,
                 action: st.action,
                 cut_feedback: st.cut_feedback,
+                trial: st.trial,
+                trial_end: up_trial_end,
                 base_src: st.base_src,
                 paused: st.paused,
                 probe_rtt_ms: st.probe_rtt_ms,
@@ -1466,12 +1535,16 @@ fn main_loop(
                 target_ms: st.target_ms,
                 gw_pings: obs_gw,
                 hop_pings: obs_hop,
+                hop4_pings: obs_hop4,
                 down_busy,
                 down_shaping: st.down.shaping,
                 down_cap_mbps: st.down.cap_mbps,
                 down_base_ms: st.down.base_ms,
                 down_margin_ms: st.down.margin_ms,
                 down_action: st.down.action,
+                down_cut_feedback: st.down.cut_feedback,
+                down_trial: st.down.trial,
+                down_trial_end,
                 down_target_ms,
                 holdout_up,
                 holdout_down,
@@ -1691,10 +1764,10 @@ fn handle_ctl(conn: UnixStream, shared: &Mutex<Shared>) -> io::Result<()> {
             r#"{"ok":true}"#.to_string()
         }
         ["lastprobe"] => serde_json::to_string(&shared.lock().unwrap().last_probe)?,
-        ["report", v @ ("on" | "off")] => {
+        ["report", v @ ("on" | "off")] | ["report", v @ "on", "download-apps"] => {
             let r = shared.lock().unwrap().reporter.clone();
             match r {
-                Some(r) => match r.set(*v == "on", wall_now()) {
+                Some(r) => match r.set(*v == "on", words.len() == 3, wall_now()) {
                     Ok(()) => {
                         eprintln!("pacerilld: usage data {v}");
                         r#"{"ok":true}"#.to_string()

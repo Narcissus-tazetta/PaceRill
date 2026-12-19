@@ -6,7 +6,7 @@
 //! (idle windows, upload episodes, events). A worker thread owns the file and every slow reading
 //! (subprocesses, connects), so the control loop never waits on either.
 
-use crate::control::{Action, BaseSrc, CutFeedback, Params};
+use crate::control::{Action, BaseSrc, CutFeedback, Params, TrialEnd};
 use crate::{net, probes};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -97,11 +97,15 @@ pub struct Tick {
     /// No ping of `rtt_ms`'s window was unanswered. Unanswered pings count as 1000 ms there, which
     /// reads a deep queue correctly under load but is no idle delay.
     pub rtt_complete: bool,
+    /// So many were unanswered that `rtt_ms` is that stand-in.
+    pub rtt_lost: bool,
     pub base_ms: Option<f64>,
     pub q_ms: Option<f64>,
     pub margin_ms: Option<f64>,
     pub action: Option<Action>,
     pub cut_feedback: Option<CutFeedback>,
+    pub trial: bool,
+    pub trial_end: Option<TrialEnd>,
     pub base_src: Option<BaseSrc>,
     pub paused: bool,
     pub probe_rtt_ms: Option<f64>,
@@ -112,6 +116,8 @@ pub struct Tick {
     /// Pings settled on this tick: (wall time sent, RTT or None when lost).
     pub gw_pings: Vec<(f64, Option<f64>)>,
     pub hop_pings: Vec<(f64, Option<f64>)>,
+    /// An IPv4 router beyond the gateway, where there is no IPv6 hop (`PathProbe`).
+    pub hop4_pings: Vec<(f64, Option<f64>)>,
     /// A download runs (the controller's line: received above 20 Mbps and above an upload's ACKs).
     pub down_busy: bool,
     pub down_shaping: bool,
@@ -119,6 +125,9 @@ pub struct Tick {
     pub down_base_ms: Option<f64>,
     pub down_margin_ms: Option<f64>,
     pub down_action: Option<Action>,
+    pub down_cut_feedback: Option<CutFeedback>,
+    pub down_trial: bool,
+    pub down_trial_end: Option<TrialEnd>,
     pub down_target_ms: f64,
     /// This tick's upload / download is left uncontrolled to compare against (`holdout.rs`).
     pub holdout_up: bool,
@@ -188,6 +197,74 @@ fn spike_gaps(p: &Pings) -> Value {
     })
 }
 
+/// Cuts whose effect was watched, and those after which the delay stayed although the rate fell.
+#[derive(Default)]
+struct Cuts {
+    waiting: u32,
+    persisted: u32,
+    prev: Option<CutFeedback>,
+}
+
+impl Cuts {
+    fn add(&mut self, f: Option<CutFeedback>) {
+        if f != self.prev {
+            match f {
+                Some(CutFeedback::Waiting) => self.waiting += 1,
+                Some(CutFeedback::DelayPersisted) => self.persisted += 1,
+                None => {}
+            }
+            self.prev = f;
+        }
+    }
+
+    fn json(&self) -> Value {
+        json!({"observed": self.waiting, "delay_persisted": self.persisted})
+    }
+}
+
+/// Trials of a raised cap. One cut off by a mode or network change counts only as started.
+#[derive(Default)]
+struct Trials {
+    started: u32,
+    kept: u32,
+    undone: u32,
+    on: bool,
+}
+
+impl Trials {
+    fn add(&mut self, on: bool, end: Option<TrialEnd>) {
+        self.started += (on && !self.on) as u32;
+        self.on = on;
+        match end {
+            Some(TrialEnd::Kept) => self.kept += 1,
+            Some(TrialEnd::Undone) => self.undone += 1,
+            None => {}
+        }
+    }
+
+    fn json(&self) -> Value {
+        json!({"started": self.started, "kept": self.kept, "undone": self.undone})
+    }
+}
+
+/// Ticks whose signal window missed answers, and those where the delay itself was the stand-in.
+#[derive(Default)]
+struct Unanswered {
+    some: u32,
+    most: u32,
+}
+
+impl Unanswered {
+    fn add(&mut self, t: &Tick) {
+        self.some += !t.rtt_complete as u32;
+        self.most += t.rtt_lost as u32;
+    }
+
+    fn json(&self) -> Value {
+        json!({"some": self.some, "most": self.most})
+    }
+}
+
 #[derive(Default)]
 struct Idle {
     start: f64,
@@ -197,6 +274,8 @@ struct Idle {
     late: Vec<f64>,
     gw: Pings,
     hop: Pings,
+    hop4: Pings,
+    unanswered: Unanswered,
     signal_lost: u32,
     src_hop: u32,
     hop_why: Option<&'static str>,
@@ -228,15 +307,16 @@ struct Episode {
     late: Vec<f64>,
     gw: Pings,
     hop: Pings,
+    hop4: Pings,
+    unanswered: Unanswered,
     idle_ref: Option<f64>,
     binding: u32,
     shaping_ticks: u32,
     dec: u32,
     inc: u32,
     hold: u32,
-    cut_waiting: u32,
-    cut_persisted: u32,
-    prev_cut: Option<CutFeedback>,
+    cuts: Cuts,
+    trials: Trials,
     signal_lost: u32,
     pauses: u32,
     probes: Vec<f64>,
@@ -272,10 +352,15 @@ struct Download {
     late: Vec<f64>,
     gw: Pings,
     hop: Pings,
+    hop4: Pings,
+    unanswered: Unanswered,
     idle_ref: Option<f64>,
     dec: u32,
     inc: u32,
     hold: u32,
+    cuts: Cuts,
+    trials: Trials,
+    q: Vec<f64>,
     signal_lost: u32,
     target_ms: f64,
     series: Vec<[Option<f64>; 4]>,
@@ -484,6 +569,9 @@ impl Aggregator {
                 dl.rtt.push(r);
                 dl.rise.extend(dl.idle_ref.map(|b| r - b));
             }
+            if let (Some(r), Some(b)) = (t.rtt_ms, t.down_base_ms) {
+                dl.q.push(r - b);
+            }
             dl.base.extend(t.down_base_ms);
             dl.margin.extend(t.down_margin_ms);
             match t.down_action {
@@ -492,11 +580,15 @@ impl Aggregator {
                 Some(Action::Hold) => dl.hold += 1,
                 None => {}
             }
+            dl.cuts.add(t.down_cut_feedback);
+            dl.trials.add(t.down_trial, t.down_trial_end);
+            dl.unanswered.add(t);
             dl.signal_lost += !t.signal as u32;
             dl.hop_why = t.hop_why;
             if dl.gw.len() < PING_KEEP {
                 dl.gw.extend_from_slice(&t.gw_pings);
                 dl.hop.extend_from_slice(&t.hop_pings);
+                dl.hop4.extend_from_slice(&t.hop4_pings);
             }
             if dl.ticks.is_multiple_of(5) {
                 dl.series.push([
@@ -550,11 +642,16 @@ impl Aggregator {
             "rise_over_10ms_frac": over(10.0),
             "base_ms": qs(&dl.base),
             "margin_ms": qs(&dl.margin),
+            "q_ms": qs(&dl.q),
             "actions": {"dec": dl.dec, "inc": dl.inc, "hold": dl.hold},
+            "cuts": dl.cuts.json(),
+            "trials": dl.trials.json(),
+            "unanswered_ticks": dl.unanswered.json(),
             "signal_lost_ticks": dl.signal_lost,
             "hop_why": dl.hop_why,
             "gw_ping": ping_summary(&dl.gw),
             "hop_ping": ping_summary(&dl.hop),
+            "hop4_ping": ping_summary(&dl.hop4),
             "late_ms": qs(&dl.late),
             "series_t_rx_cap_rtt": series,
         });
@@ -589,6 +686,8 @@ impl Aggregator {
         i.late.push(t.late_ms);
         i.gw.extend_from_slice(&t.gw_pings);
         i.hop.extend_from_slice(&t.hop_pings);
+        i.hop4.extend_from_slice(&t.hop4_pings);
+        i.unanswered.add(t);
         i.signal_lost += !t.signal as u32;
         i.src_hop += (t.src == "hop") as u32;
         i.hop_why = t.hop_why;
@@ -621,6 +720,8 @@ impl Aggregator {
                 "rtt_ms": qs(&i.rtt),
                 "gw_ping": ping_summary(&i.gw),
                 "hop_ping": ping_summary(&i.hop),
+                "hop4_ping": ping_summary(&i.hop4),
+                "unanswered_ticks": i.unanswered.json(),
                 "gw_spikes": spike_gaps(&i.gw),
                 "hop_spikes": spike_gaps(&i.hop),
                 "late_ms": qs(&i.late),
@@ -660,14 +761,9 @@ impl Aggregator {
                 Some(Action::Hold) => ep.hold += 1,
                 None => {}
             }
-            if t.cut_feedback != ep.prev_cut {
-                match t.cut_feedback {
-                    Some(CutFeedback::Waiting) => ep.cut_waiting += 1,
-                    Some(CutFeedback::DelayPersisted) => ep.cut_persisted += 1,
-                    None => {}
-                }
-                ep.prev_cut = t.cut_feedback;
-            }
+            ep.cuts.add(t.cut_feedback);
+            ep.trials.add(t.trial, t.trial_end);
+            ep.unanswered.add(t);
             ep.signal_lost += !t.signal as u32;
             ep.pauses += t.paused as u32;
             if let Some(p) = t.probe_rtt_ms {
@@ -680,6 +776,7 @@ impl Aggregator {
             if ep.gw.len() < PING_KEEP {
                 ep.gw.extend_from_slice(&t.gw_pings);
                 ep.hop.extend_from_slice(&t.hop_pings);
+                ep.hop4.extend_from_slice(&t.hop4_pings);
             }
             if ep.ticks % 5 == 0 {
                 ep.series.push([
@@ -737,12 +834,15 @@ impl Aggregator {
             "base_ms": qs(&ep.base),
             "base_src_ticks": {"idle": ep.base_src[0], "probe": ep.base_src[1], "min": ep.base_src[2]},
             "actions": {"dec": ep.dec, "inc": ep.inc, "hold": ep.hold},
-            "cuts": {"observed": ep.cut_waiting, "delay_persisted": ep.cut_persisted},
+            "cuts": ep.cuts.json(),
+            "trials": ep.trials.json(),
+            "unanswered_ticks": ep.unanswered.json(),
             "signal_lost_ticks": ep.signal_lost,
             "pauses": ep.pauses,
             "probes": {"rtt_ms": qs(&ep.probes), "undrained": ep.probes_undrained},
             "gw_ping": ping_summary(&ep.gw),
             "hop_ping": ping_summary(&ep.hop),
+            "hop4_ping": ping_summary(&ep.hop4),
             "gw_spikes": spike_gaps(&ep.gw),
             "hop_spikes": spike_gaps(&ep.hop),
             "late_ms": qs(&ep.late),
@@ -849,6 +949,7 @@ impl Observer {
         }
         t.gw_pings.retain(|&(w, _)| !in_scan(w));
         t.hop_pings.retain(|&(w, _)| !in_scan(w));
+        t.hop4_pings.retain(|&(w, _)| !in_scan(w));
         let mut out = Vec::new();
         self.agg.feed(&t, &mut out);
         self.dispatch(out);
@@ -970,9 +1071,13 @@ fn diff(a: &Snap, b: &Snap) -> Value {
                 t.retx += p.retx;
                 t
             });
+            let mut by_in = v.clone();
+            by_in.sort_by_key(|(_, p)| std::cmp::Reverse(p.bytes_in));
             json!({
                 "total": {"bytes_in": tot.bytes_in, "bytes_out": tot.bytes_out, "retx_bytes": tot.retx,
                           "rx_dupe_pkts": tot.rx_dupe, "rx_ooo_pkts": tot.rx_ooo},
+                "top_download": by_in.iter().take(5).map(|(n, p)| json!({
+                    "name": n, "bytes_in": p.bytes_in})).collect::<Vec<_>>(),
                 "top_upload": v.iter().take(5).map(|(n, p)| json!({
                     "name": n, "bytes_out": p.bytes_out, "retx_bytes": p.retx})).collect::<Vec<_>>(),
             })
@@ -1106,11 +1211,11 @@ impl Worker {
             Job::DownloadStart(id) => self.dl = self.begin(id),
             Job::EpisodeEnd(id, rec) => {
                 let run = self.ep.take();
-                self.end(run, id, rec, true);
+                self.end(run, id, rec, "top_download");
             }
             Job::DownloadEnd(id, rec) => {
                 let run = self.dl.take();
-                self.end(run, id, rec, false);
+                self.end(run, id, rec, "top_upload");
             }
         }
     }
@@ -1129,9 +1234,8 @@ impl Worker {
         })
     }
 
-    /// `apps`: the programs that sent the most are named for uploads only; for a download the
-    /// totals are kept (the consent covers the names of uploading apps).
-    fn end(&mut self, run: Option<Running>, id: u64, mut rec: Value, apps: bool) {
+    /// `other_apps`: the list of programs for the direction the record is not about, left out.
+    fn end(&mut self, run: Option<Running>, id: u64, mut rec: Value, other_apps: &str) {
         let (Some(run), Some(iface)) = (run, self.iface.clone()) else {
             eprintln!("pacerilld: episode {id} ended without a start");
             return;
@@ -1141,8 +1245,8 @@ impl Worker {
         let connects: Vec<f64> = run.connects.iter().flatten().copied().collect();
         let o = rec.as_object_mut().unwrap();
         let mut counters = diff(&run.snap, &end);
-        if !apps && let Some(p) = counters["procs"].as_object_mut() {
-            p.remove("top_upload");
+        if let Some(p) = counters["procs"].as_object_mut() {
+            p.remove(other_apps);
         }
         o.insert("counters".into(), counters);
         o.insert(
@@ -1280,6 +1384,8 @@ mod tests {
             margin_ms: Some(3.0),
             action: Some(Action::Hold),
             cut_feedback: None,
+            trial: false,
+            trial_end: None,
             base_src: Some(BaseSrc::Idle),
             paused: false,
             probe_rtt_ms: None,
@@ -1288,13 +1394,18 @@ mod tests {
             target_ms: 3.0,
             gw_pings: vec![(wall, Some(rtt))],
             hop_pings: vec![],
+            hop4_pings: Vec::new(),
             rtt_complete: true,
+            rtt_lost: false,
             down_busy: false,
             down_shaping: false,
             down_cap_mbps: None,
             down_base_ms: None,
             down_margin_ms: None,
             down_action: None,
+            down_cut_feedback: None,
+            down_trial: false,
+            down_trial_end: None,
             down_target_ms: 7.0,
             holdout_up: false,
             holdout_down: false,
@@ -1538,5 +1649,41 @@ mod tests {
         std::thread::sleep(Duration::from_secs(6));
         drop(o);
         println!("{}", std::fs::read_to_string(&path).unwrap());
+    }
+
+    #[test]
+    fn trials_cut_effects_and_missing_answers_are_counted_per_transfer() {
+        let mut a = Aggregator::new();
+        let mut out = Vec::new();
+        for k in 0..60 {
+            let mut t = tick(k as f64 * 0.2, 0.1, 20.0);
+            t.down_busy = true;
+            t.rx_mbps = 50.0;
+            t.down_base_ms = Some(5.0);
+            t.down_cut_feedback = match k {
+                10..20 => Some(CutFeedback::Waiting),
+                20..30 => Some(CutFeedback::DelayPersisted),
+                _ => None,
+            };
+            t.down_trial = (30..45).contains(&k) || (50..55).contains(&k);
+            t.down_trial_end = match k {
+                45 => Some(TrialEnd::Undone),
+                55 => Some(TrialEnd::Kept),
+                _ => None,
+            };
+            t.rtt_complete = k % 10 != 0;
+            t.rtt_lost = k == 0;
+            t.hop4_pings = vec![(t.wall, Some(9.0))];
+            a.feed(&t, &mut out);
+        }
+        a.close_download("quiet", &mut out);
+        let Some(Emit::DownloadEnd(_, v)) = out.pop() else {
+            panic!("no download record")
+        };
+        assert_eq!(v["cuts"], json!({"observed": 1, "delay_persisted": 1}));
+        assert_eq!(v["trials"], json!({"started": 2, "kept": 1, "undone": 1}));
+        assert_eq!(v["unanswered_ticks"], json!({"some": 6, "most": 1}));
+        assert_eq!(v["q_ms"]["p50"], 15.0);
+        assert_eq!(v["hop4_ping"]["total"], 60);
     }
 }

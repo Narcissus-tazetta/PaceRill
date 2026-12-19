@@ -53,6 +53,10 @@ pub struct State {
     pub enabled: bool,
     /// When sharing was last turned on; earlier records are never sent.
     pub enabled_at: Option<f64>,
+    /// When the user agreed to a text that names downloading apps. Earlier consents named only
+    /// uploading ones, so without this those names are left out.
+    #[serde(default)]
+    pub download_apps_at: Option<f64>,
     pub id: Option<String>,
     pub key: Option<String>,
     /// Hashes network ids and uncommon app names; never sent.
@@ -109,6 +113,7 @@ impl Reporter {
                 decided: false,
                 enabled: false,
                 enabled_at: None,
+                download_apps_at: None,
                 id: None,
                 key: None,
                 salt: random_hex(16)?,
@@ -156,10 +161,14 @@ impl Reporter {
     }
 
     /// `ctl report on|off`. Turning it on registers right away; the first report follows a day
-    /// later and holds only what was recorded from now on.
-    pub fn set(&self, on: bool, now: f64) -> io::Result<()> {
+    /// later and holds only what was recorded from now on. `download_apps`: the answer was given to
+    /// a text that names downloading apps (the menu item shows no text, so it does not set this).
+    pub fn set(&self, on: bool, download_apps: bool, now: f64) -> io::Result<()> {
         let mut st = self.state.lock().unwrap();
         st.decided = true;
+        if on && download_apps && st.download_apps_at.is_none() {
+            st.download_apps_at = Some(now);
+        }
         if on && !st.enabled {
             st.enabled = true;
             st.consent = true;
@@ -329,7 +338,13 @@ impl Reporter {
                 }
                 // A line cut by a crash has the next start's line glued to it.
                 match serde_json::from_slice::<Value>(l) {
-                    Ok(v) if v["wall"].as_f64().is_some_and(|w| w >= since) => {
+                    Ok(mut v) if v["wall"].as_f64().is_some_and(|w| w >= since) => {
+                        if st
+                            .download_apps_at
+                            .is_none_or(|at| v["wall"].as_f64() < Some(at))
+                        {
+                            export::drop_download_apps(&mut v);
+                        }
                         lines.push(export::anonymize(v, &st.salt))
                     }
                     Ok(_) => {}
@@ -508,7 +523,7 @@ mod tests {
         r.step(1000.0);
         assert!(reqs.try_recv().is_err(), "nothing is sent while off");
 
-        r.set(true, 1000.0).unwrap();
+        r.set(true, false, 1000.0).unwrap();
         r.step(1000.0);
         let reg = reqs.recv().unwrap();
         assert_eq!(
@@ -558,13 +573,43 @@ mod tests {
     }
 
     #[test]
+    fn downloading_apps_are_sent_only_after_a_consent_that_names_them() {
+        let d = tmp("apps");
+        let log = d.join("obs.jsonl");
+        append(&log, &[]);
+        let rec = |wall: f64| {
+            json!({"type": "download", "wall": wall, "counters": {"procs": {
+                "total": {"bytes_in": 9}, "top_download": [{"name": "MyApp", "bytes_in": 9}]}}})
+        };
+        let r = Reporter::open(
+            &d.join("state"),
+            "http://127.0.0.1:9",
+            log.to_str().unwrap(),
+        )
+        .unwrap();
+        r.set(true, false, 0.0).unwrap();
+        append(&log, &[rec(10.0)]);
+        let sent = |r: &Reporter| r.collect(&r.state(), 0.0).unwrap().0;
+        assert_eq!(
+            sent(&r)[0]["counters"]["procs"],
+            json!({"total": {"bytes_in": 9}})
+        );
+        r.set(true, true, 20.0).unwrap();
+        append(&log, &[rec(30.0)]);
+        let got = sent(&r);
+        assert_eq!(got[0]["counters"]["procs"].get("top_download"), None);
+        let name = &got[1]["counters"]["procs"]["top_download"][0]["name"];
+        assert!(name.as_str().unwrap().starts_with("app-"), "{name}");
+    }
+
+    #[test]
     fn a_failed_report_is_retried_an_hour_later_with_its_records() {
         let d = tmp("retry");
         let log = d.join("obs.jsonl");
         append(&log, &[]);
         let (url, reqs) = server(vec![(201, REG), (500, "boom"), (201, "")]);
         let r = Reporter::open(&d.join("state"), &url, log.to_str().unwrap()).unwrap();
-        r.set(true, 0.0).unwrap();
+        r.set(true, false, 0.0).unwrap();
         r.step(0.0);
         reqs.recv().unwrap();
         append(&log, &[json!({"type": "upload", "wall": 10.0})]);
@@ -595,7 +640,7 @@ mod tests {
             log.to_str().unwrap(),
         )
         .unwrap();
-        r.set(true, 50.0).unwrap();
+        r.set(true, false, 50.0).unwrap();
         r.step(60.0);
         assert_eq!(r.state().last_failure, Some(60.0));
         assert_eq!(r.state().id, None);
@@ -619,7 +664,7 @@ mod tests {
         };
         let fresh = open("state");
         assert!(!fresh.summary().decided);
-        fresh.set(false, 0.0).unwrap();
+        fresh.set(false, false, 0.0).unwrap();
         assert!(open("state").summary().decided);
         assert!(!open("state").summary().enabled);
 
@@ -641,7 +686,7 @@ mod tests {
             (429, "slow down"),
         ]);
         let r = Reporter::open(&d.join("state"), &url, log.to_str().unwrap()).unwrap();
-        r.set(true, 0.0).unwrap();
+        r.set(true, false, 0.0).unwrap();
         r.step(0.0);
         reqs.recv().unwrap();
         assert_eq!(r.state().id, None);
@@ -658,7 +703,7 @@ mod tests {
         let (url, reqs) = server(vec![(201, REG), (201, ""), (409, "exists")]);
         append(&log, &[json!({"type": "a", "wall": 1.0})]);
         let r = Reporter::open(&d.join("state"), &url, log.to_str().unwrap()).unwrap();
-        r.set(true, 0.0).unwrap();
+        r.set(true, false, 0.0).unwrap();
         r.step(0.0);
         reqs.recv().unwrap();
         append(&log, &[json!({"type": "b", "wall": 2.0})]);
@@ -691,7 +736,7 @@ mod tests {
         let log = d.join("obs.jsonl");
         append(&log, &[]);
         let r = Reporter::open(&d.join("state"), &url, log.to_str().unwrap()).unwrap();
-        r.set(true, 0.0).unwrap();
+        r.set(true, false, 0.0).unwrap();
         r.step(0.0);
         let id = r.state().id.expect("registered");
         append(&log, &[json!({"type": "upload", "wall": 5.0})]);

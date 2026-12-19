@@ -180,7 +180,7 @@ fn walk(v: &mut Value, key: &str, salt: &str) {
         }
         Value::Object(o) => {
             for (k, x) in o.iter_mut() {
-                if k == "top_upload"
+                if (k == "top_upload" || k == "top_download")
                     && let Value::Array(items) = x
                 {
                     for it in items {
@@ -194,6 +194,17 @@ fn walk(v: &mut Value, key: &str, salt: &str) {
             }
         }
         _ => {}
+    }
+}
+
+/// The names of downloading apps were added after most people had agreed to share; records going to
+/// anyone's server leave them out unless that person's consent named them.
+pub fn drop_download_apps(rec: &mut Value) {
+    if let Some(p) = rec
+        .pointer_mut("/counters/procs")
+        .and_then(Value::as_object_mut)
+    {
+        p.remove("top_download");
     }
 }
 
@@ -252,7 +263,10 @@ fn read_logs(logs: &[&str], salt: &str) -> io::Result<(Vec<Value>, usize)> {
         let all: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
         for (i, l) in all.iter().enumerate() {
             match serde_json::from_str::<Value>(l) {
-                Ok(v) => lines.push(anonymize(v, salt)),
+                Ok(mut v) => {
+                    drop_download_apps(&mut v);
+                    lines.push(anonymize(v, salt));
+                }
                 Err(_) if i + 1 == all.len() => skipped += 1,
                 Err(e) => {
                     return Err(io::Error::other(format!("{path} line {}: {e}", i + 1)));

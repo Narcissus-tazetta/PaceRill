@@ -234,7 +234,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // A menu bar app is not brought forward reliably; the Installer window may be on top.
             alert.window.level = .floating
             let on = alert.runModal() == .alertFirstButtonReturn
-            send(failure: L10n.text("banner.reportFailed")) { try Daemon.setReport(on) }
+            send(failure: L10n.text("banner.reportFailed")) { try Daemon.answerShareQuestion(on) }
         }
     }
 

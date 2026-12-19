@@ -82,6 +82,19 @@ fn simulate_with(params: Params, dur: f64, world: impl Fn(f64) -> World) -> Vec<
 }
 
 fn simulate_seeded(params: Params, seed: u64, dur: f64, world: impl Fn(f64) -> World) -> Vec<Row> {
+    simulate_gated(params, seed, dur, false, world)
+}
+
+/// `gate`: the transfer is a download, held to the cap only while the 1 s rate is above 20 Mbps
+/// and for 3 s after (main.rs DOWN_ON_BPS, DOWN_HOLD_S).
+fn simulate_gated(
+    params: Params,
+    seed: u64,
+    dur: f64,
+    gate: bool,
+    world: impl Fn(f64) -> World,
+) -> Vec<Row> {
+    let mut busy_at = f64::NEG_INFINITY;
     let mut c = Controller::new(params);
     let mut rng = Rng(seed);
     let (mut txs, mut rtts) = (Vec::new(), Vec::new());
@@ -101,6 +114,8 @@ fn simulate_seeded(params: Params, seed: u64, dur: f64, world: impl Fn(f64) -> W
             0.3
         } else if paused {
             0.0
+        } else if gate && t - busy_at >= 3.0 {
+            w.link
         } else {
             (0.9 * cap).min(w.link)
         };
@@ -115,12 +130,16 @@ fn simulate_seeded(params: Params, seed: u64, dur: f64, world: impl Fn(f64) -> W
         rtts.push(rtt_now);
         let n = txs.len().min(5);
         let tx = txs[txs.len() - n..].iter().sum::<f64>() / n as f64;
+        if tx > 20.0 {
+            busy_at = t;
+        }
         let mut last: Vec<f64> = rtts[rtts.len() - n..].to_vec();
         last.sort_by(|a, b| a.total_cmp(b));
         let rtt = last[n / 2];
         let d = c.step(&Input {
             t,
             rtt_ms: rtt,
+            rtt_lost: false,
             // ACKs of the download count as upload bytes on the interface (~2.5%)
             tx_bps: (tx + 0.025 * w.down) * 1e6,
             rx_bps: (w.down + 0.03 * tx) * 1e6,
@@ -439,6 +458,104 @@ fn sim_trial() {
                 med[4],
                 med[5],
                 med[6]
+            );
+        }
+    }
+}
+
+/// Trials on downloads, on and off: a delay that stays whatever the cap (a user's download sat at
+/// the floor for 7 min while the gateway RTT switched between ~2 and ~16 ms), and slow links, where
+/// the low cap is right. The upload's queue curve stands in for the download's.
+#[test]
+#[ignore]
+fn sim_down_trial() {
+    type Scenario = (&'static str, fn(f64) -> World);
+    const AT: f64 = 120.0;
+    fn far(t: f64, on: f64, off: f64) -> f64 {
+        if t >= AT && (t - AT) % (on + off) < on {
+            14.0
+        } else {
+            0.0
+        }
+    }
+    fn slow(t: f64, mbps: f64) -> f64 {
+        if t >= AT { mbps } else { LINK_MBPS }
+    }
+    let scenarios: [Scenario; 7] = [
+        ("steady", |t| plain(t, 60.0)),
+        ("+14 ms lasting", |t| World {
+            down_delay: far(t, 1e9, 0.0),
+            ..plain(t, 60.0)
+        }),
+        ("+14 ms 100 s, calm 15 s", |t| World {
+            down_delay: far(t, 100.0, 15.0),
+            ..plain(t, 60.0)
+        }),
+        ("bursts 1.4 s / 2 s, 12 ms", |t| World {
+            down_delay: bursts(t, AT, 2.0, 1.4, 12.0),
+            ..plain(t, 60.0)
+        }),
+        ("link 25 Mbps", |t| World {
+            link: slow(t, 25.0),
+            ..plain(t, 60.0)
+        }),
+        ("link 60 Mbps", |t| World {
+            link: slow(t, 60.0),
+            ..plain(t, 60.0)
+        }),
+        ("link 25 Mbps and +14 ms", |t| World {
+            link: slow(t, 25.0),
+            down_delay: far(t, 1e9, 0.0),
+            ..plain(t, 60.0)
+        }),
+    ];
+    println!(
+        "{:26} {:>5} {:>7} {:>9} {:>9} {:>8} {:>8} {:>9}",
+        "scenario", "trial", "mbps", "excess_md", "own_mean", "own_p95", "own_p99", "in_trial%"
+    );
+    for (name, world) in scenarios {
+        for on in [false, true] {
+            let mut cols: Vec<[f64; 6]> = (1..=5)
+                .map(|seed| {
+                    let params = Params {
+                        trial_enabled: on,
+                        target_ms: 7.0,
+                        ..Params::download()
+                    };
+                    let rows = simulate_gated(params, seed, 720.0, true, world);
+                    let w: Vec<&Row> = rows.iter().filter(|r| r.t >= AT).collect();
+                    let n = w.len() as f64;
+                    let q = |f: fn(&Row) -> f64, at: f64| {
+                        let mut v: Vec<f64> = w.iter().map(|r| f(r)).collect();
+                        v.sort_by(|a, b| a.total_cmp(b));
+                        v[((v.len() - 1) as f64 * at) as usize]
+                    };
+                    [
+                        w.iter().map(|r| r.tx).sum::<f64>() / n,
+                        q(|r| r.excess, 0.5),
+                        w.iter().map(|r| r.own).sum::<f64>() / n,
+                        q(|r| r.own, 0.95),
+                        q(|r| r.own, 0.99),
+                        100.0 * w.iter().filter(|r| r.trial).count() as f64 / n,
+                    ]
+                })
+                .collect();
+            let med: Vec<f64> = (0..6)
+                .map(|k| {
+                    cols.sort_by(|a, b| a[k].total_cmp(&b[k]));
+                    cols[2][k]
+                })
+                .collect();
+            println!(
+                "{:26} {:>5} {:7.1} {:9.2} {:9.2} {:8.2} {:8.2} {:9.1}",
+                name,
+                if on { "on" } else { "off" },
+                med[0],
+                med[1],
+                med[2],
+                med[3],
+                med[4],
+                med[5]
             );
         }
     }

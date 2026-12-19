@@ -102,11 +102,15 @@ impl Params {
     /// The same controller run on the download: fed the received rate as `tx_bps` and the sent
     /// rate as `rx_bps`, so `ack_ratio` now keeps an upload's ACKs from being blamed. No pauses:
     /// holding a 1 Gbps download at 30 Mbps for 50 ms queues ~6 MB in dummynet, beyond one flow's
-    /// 1 MB queue, and the drops would cost more than the baseline is worth.
+    /// 1 MB queue, and the drops would cost more than the baseline is worth. Without pauses, trials
+    /// are the only way out of a cap cut by a delay that is not ours: a user's download sat at the
+    /// 10 Mbps floor for 7 min on a link that does 300, with the delay the same at any cap.
+    /// Only a cap that low is tried: on a 2.4 GHz Wi-Fi doing 50–70 Mbps, trials from 28–49% of the
+    /// peak mostly failed, and doubled the delay of game-like UDP while they ran.
     pub fn download() -> Params {
         Params {
             probe_enabled: false,
-            trial_enabled: false,
+            trial_below_peak: 0.2,
             ..Params::default()
         }
     }
@@ -155,6 +159,10 @@ pub struct Input {
     /// the gateway when it is the signal, the median when it only reports (lost pings counted as
     /// very slow).
     pub rtt_ms: f64,
+    /// `rtt_ms` is the stand-in for unanswered pings, not a measured delay. Under load it reads as
+    /// the deep queue it usually is, but it is no idle delay: a tenth of such samples put the idle
+    /// p90 at 1000 ms, and the margin of ~970 ms then kept every cut off for up to `idle_age`.
+    pub rtt_lost: bool,
     pub tx_bps: f64,
     pub rx_bps: f64,
 }
@@ -172,6 +180,15 @@ pub enum Action {
 pub enum CutFeedback {
     Waiting,
     DelayPersisted,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrialEnd {
+    /// The raised cap stays.
+    Kept,
+    /// The cap from before the trial is back.
+    Undone,
 }
 
 struct CutObservation {
@@ -240,6 +257,8 @@ pub struct Decision {
     pub probe: bool,
     /// The cap is raised for a trial.
     pub trial: bool,
+    /// A trial ended on this step.
+    pub trial_end: Option<TrialEnd>,
 }
 
 impl Controller {
@@ -377,7 +396,9 @@ impl Controller {
 
     pub fn step(&mut self, i: &Input) -> Decision {
         let p = &self.p;
-        self.hist.push_back((i.t, i.rtt_ms));
+        if !i.rtt_lost {
+            self.hist.push_back((i.t, i.rtt_ms));
+        }
         while self
             .hist
             .front()
@@ -400,7 +421,8 @@ impl Controller {
         if active {
             self.last_active = i.t;
         }
-        if i.tx_bps < p.active_min_bps
+        if !i.rtt_lost
+            && i.tx_bps < p.active_min_bps
             && i.rx_bps < p.idle_rx_max_bps
             && i.t - self.last_active > p.idle_after_active
         {
@@ -446,11 +468,7 @@ impl Controller {
         } else if let Some(b) = idle_base {
             (b, BaseSrc::Idle)
         } else {
-            let min = self
-                .hist
-                .iter()
-                .map(|&(_, v)| v)
-                .fold(f64::INFINITY, f64::min);
+            let min = self.hist.iter().map(|&(_, v)| v).fold(i.rtt_ms, f64::min);
             (min, BaseSrc::Min)
         };
         self.last_base = Some(base);
@@ -481,10 +499,12 @@ impl Controller {
         if ours {
             self.peak_tx = self.peak_tx.max(i.tx_bps);
         }
+        let mut trial_end = None;
         if !active {
             if let Some(trial) = self.trial.take() {
                 self.cap = trial.cap_before;
                 self.trial_ended = i.t;
+                trial_end = Some(TrialEnd::Undone);
             }
             if i.t - self.last_active > p.idle_after_active {
                 self.trial_wait = p.trial_interval;
@@ -502,6 +522,11 @@ impl Controller {
         if let Some(mut trial) = self.trial.take_if(|trial| i.t - trial.started >= TRIAL_S) {
             let passed = i.tx_bps >= TRIAL_RATE_GAIN * trial.tx_before
                 && median(&mut trial.rtts) <= trial.rtt_before + p.target_ms;
+            trial_end = Some(if passed {
+                TrialEnd::Kept
+            } else {
+                TrialEnd::Undone
+            });
             if passed {
                 self.trial_wait = p.trial_interval;
             } else {
@@ -557,7 +582,9 @@ impl Controller {
         } else {
             Action::Hold
         };
+        // Against a delay from before that was no measurement, any delay of the trial would pass.
         if p.trial_enabled
+            && !i.rtt_lost
             && !holding
             && binding
             && i.tx_bps > p.ack_ratio * i.rx_bps
@@ -625,6 +652,7 @@ impl Controller {
             base_src,
             probe,
             trial: self.trial.is_some(),
+            trial_end,
         }
     }
 }
@@ -642,6 +670,7 @@ mod tests {
         Input {
             t,
             rtt_ms,
+            rtt_lost: false,
             tx_bps: tx_mbps * 1e6,
             rx_bps: rx_mbps * 1e6,
         }
@@ -713,6 +742,93 @@ mod tests {
         let d = c.step(&input(t + 0.2, 3.5, 160.0, 4.0));
         assert_ne!(d.action, Action::Dec);
         assert_eq!(c.cap(), 2e9);
+    }
+
+    #[test]
+    fn unanswered_idle_pings_do_not_switch_control_off() {
+        let mut c = Controller::new(Params::default());
+        let mut t = 0.0;
+        for k in 0..100 {
+            let lost = k % 8 == 0;
+            c.step(&Input {
+                rtt_lost: lost,
+                ..input(t, if lost { 1000.0 } else { 4.0 }, 0.1, 0.1)
+            });
+            t += 0.2;
+        }
+        for _ in 0..50 {
+            c.step(&input(t, 120.0, 80.0, 1.0));
+            t += 0.2;
+        }
+        assert!(c.cap() < 80e6, "cap {}", c.cap());
+    }
+
+    #[test]
+    fn a_trial_is_not_judged_against_unanswered_pings() {
+        let mut c = Controller::with_cap(Params::default(), 20e6);
+        c.set_peak_tx(180e6);
+        let mut t = quiet_idle(&mut c);
+        let mut tried = false;
+        for k in 0..600 {
+            // Until a trial starts most answers are missing; then the line has a real queue.
+            let lost = !tried && k % 10 < 7;
+            let d = c.step(&Input {
+                rtt_lost: lost,
+                ..input(
+                    t,
+                    if lost {
+                        1000.0
+                    } else if tried {
+                        60.0
+                    } else {
+                        8.0
+                    },
+                    if tried { 36.0 } else { 18.0 },
+                    1.0,
+                )
+            });
+            if tried && d.trial_end.is_some() {
+                assert_eq!(d.trial_end, Some(TrialEnd::Undone));
+                return;
+            }
+            tried |= d.trial;
+            t += 0.2;
+        }
+        panic!("no trial ran");
+    }
+
+    #[test]
+    fn unanswered_pings_under_load_still_cut() {
+        let mut c = Controller::new(Params::default());
+        let t = quiet_idle(&mut c);
+        for k in 0..20 {
+            c.step(&Input {
+                rtt_lost: true,
+                ..input(t + k as f64 * 0.2, 1000.0, 80.0, 1.0)
+            });
+        }
+        assert!(c.cap() < 80e6, "cap {}", c.cap());
+    }
+
+    #[test]
+    fn download_held_down_by_a_delay_that_is_not_its_own_recovers() {
+        let mut c = Controller::with_cap(
+            Params {
+                target_ms: 7.0,
+                ..Params::download()
+            },
+            10e6,
+        );
+        c.set_peak_tx(300e6);
+        let mut t = quiet_idle(&mut c);
+        let mut cap = c.cap();
+        for _ in 0..1500 {
+            // 14 ms above idle whatever the cap.
+            let mbps = (cap / 1e6 * 0.9).min(300.0);
+            cap = c.step(&input(t, 17.0, mbps, 0.5)).cap_bps;
+            t += 0.2;
+        }
+        assert!(c.cap() > 60e6, "cap {}", c.cap());
     }
 
     #[test]
@@ -1097,10 +1213,10 @@ mod tests {
     }
 
     #[test]
-    fn no_trial_near_the_highest_rate_seen_or_for_downloads() {
-        for (p, peak) in [(Params::default(), 100e6), (Params::download(), 180e6)] {
-            let mut c = Controller::with_cap(p, 60e6);
-            c.set_peak_tx(peak);
+    fn no_trial_near_the_highest_rate_seen() {
+        for (p, cap) in [(Params::default(), 60e6), (Params::download(), 35e6)] {
+            let mut c = Controller::with_cap(p, cap);
+            c.set_peak_tx(100e6);
             let t = quiet_idle(&mut c);
             for k in 0..400 {
                 let rtt = if k % 10 < 2 { 30.0 } else { 3.0 };

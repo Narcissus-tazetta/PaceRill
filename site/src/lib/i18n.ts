@@ -108,9 +108,9 @@ const en = {
     ],
     sentTitle: "What is sent",
     sent: [
-      "Delays to your router and your provider’s first device (where that device can’t be found, also whether the first four devices on the way answer, how fast, and what kind of address each has, never the address), traffic volume, the limit PaceRill chose",
+      "Delays to your router and your provider’s first device (where that device can’t be found, also whether the first four devices on the way answer, how fast (during uploads and downloads too), and what kind of address each has, never the address), traffic volume, the limit PaceRill chose",
       "Wi-Fi channel, signal strength and the number of nearby networks",
-      "Names of the apps that upload (uncommon apps are replaced by a code), power state, Mac model, macOS version",
+      "Names of the apps that upload or download the most (uncommon apps are replaced by a code), power state, Mac model, macOS version",
     ],
     neverTitle: "Never sent",
     never: ["What you send or receive", "Sites you visit", "Wi-Fi names", "IP and MAC addresses"],
@@ -256,9 +256,9 @@ const ja: Dict = {
     ],
     sentTitle: "送るもの",
     sent: [
-      "ルーターとプロバイダーの最初の機器までの遅れ(その機器が見つからない回線では、途中の 4 台目までが応答するか、その遅れ、アドレスの種類も。アドレスそのものは送りません)、通信量、PaceRill が決めた上限",
+      "ルーターとプロバイダーの最初の機器までの遅れ(その機器が見つからない回線では、途中の 4 台目までが応答するか、その遅れ(上り下りの最中も)、アドレスの種類も。アドレスそのものは送りません)、通信量、PaceRill が決めた上限",
       "Wi-Fi のチャンネル・電波の強さ・近くの Wi-Fi の数",
-      "上りの多いアプリ名(一般的でないものは記号に置き換え)、電源の状態、機種、macOS のバージョン",
+      "上りや下りの多いアプリ名(一般的でないものは記号に置き換え)、電源の状態、機種、macOS のバージョン",
     ],
     neverTitle: "送らないもの",
     never: ["通信の中身", "見たサイト", "Wi-Fi の名前", "IP アドレス・MAC アドレス"],

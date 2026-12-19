@@ -452,7 +452,29 @@ fn parse_ping(text: &str) -> Option<(u32, Option<(f64, f64)>)> {
     Some((received, rtt))
 }
 
-fn ipv4_hops(iface: &str, gateway: Ipv4Addr) -> io::Result<Vec<Value>> {
+/// A router beyond the gateway. The address is for pinging it, never for the log.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct V4Hop {
+    pub addr: Ipv4Addr,
+    ttl: u32,
+    echo: u32,
+}
+
+pub struct Ipv4Path {
+    pub record: Value,
+    pub hop: Option<V4Hop>,
+}
+
+/// The first router outside the home that answers pings reliably. Behind two home routers the
+/// second has a private address too, so a public (or carrier NAT) one is preferred.
+fn pick_hop(hops: &[V4Hop]) -> Option<V4Hop> {
+    let ok = || hops.iter().filter(|h| h.echo >= 4);
+    ok().find(|h| matches!(v4_kind(h.addr), "public" | "cgnat"))
+        .or_else(|| ok().next())
+        .copied()
+}
+
+fn ipv4_hops(iface: &str, gateway: Ipv4Addr) -> io::Result<(Vec<Value>, Vec<V4Hop>)> {
     let trace = run(
         "/usr/sbin/traceroute",
         &[
@@ -460,6 +482,7 @@ fn ipv4_hops(iface: &str, gateway: Ipv4Addr) -> io::Result<Vec<Value>> {
         ],
     )?;
     let mut hops = Vec::new();
+    let mut beyond = Vec::new();
     for (ttl, addr) in parse_traceroute(&trace) {
         let Some(addr) = addr else {
             hops.push(json!({ "ttl": ttl, "kind": null }));
@@ -476,6 +499,9 @@ fn ipv4_hops(iface: &str, gateway: Ipv4Addr) -> io::Result<Vec<Value>> {
                 String::from_utf8_lossy(&out.stderr).trim()
             ))
         })?;
+        if addr != gateway {
+            beyond.push(V4Hop { addr, ttl, echo });
+        }
         hops.push(json!({
             "ttl": ttl,
             "kind": v4_kind(addr),
@@ -485,17 +511,26 @@ fn ipv4_hops(iface: &str, gateway: Ipv4Addr) -> io::Result<Vec<Value>> {
             "rtt_avg_ms": rtt.map(|r| r.1),
         }));
     }
-    Ok(hops)
+    Ok((hops, beyond))
 }
 
 /// Which of the first IPv4 routers answer and how fast, for networks where the IPv6 hop search
-/// found none: what an IPv4 fallback would have to work with. No address is recorded. Takes up to
+/// found none: what an IPv4 fallback would have to work with. No address is in the record. Takes up to
 /// about 20 s, and runs other processes so as not to open a second ICMPv4 socket in this one
 /// (see `ping::Pinger`).
-pub fn ipv4_path(iface: &str, gateway: Ipv4Addr) -> Value {
+pub fn ipv4_path(iface: &str, gateway: Ipv4Addr) -> Ipv4Path {
     match ipv4_hops(iface, gateway) {
-        Ok(hops) => json!({ "hops": hops }),
-        Err(e) => json!({ "error": e.to_string() }),
+        Ok((hops, beyond)) => {
+            let hop = pick_hop(&beyond);
+            Ipv4Path {
+                record: json!({ "hops": hops, "pinged_ttl": hop.map(|h| h.ttl) }),
+                hop,
+            }
+        }
+        Err(e) => Ipv4Path {
+            record: json!({ "error": e.to_string() }),
+            hop: None,
+        },
     }
 }
 
@@ -537,6 +572,20 @@ mod tests {
         assert_eq!(kind("169.254.1.1"), "link_local");
     }
 
+    #[test]
+    fn pinged_hop_is_the_first_reliable_one_outside_the_home() {
+        let hop = |a: &str, ttl, echo| V4Hop {
+            addr: a.parse().unwrap(),
+            ttl,
+            echo,
+        };
+        let home2 = hop("192.168.0.1", 2, 5);
+        let isp = hop("203.0.113.1", 3, 4);
+        assert_eq!(pick_hop(&[home2, isp, hop("203.0.113.9", 4, 5)]), Some(isp));
+        assert_eq!(pick_hop(&[home2, hop("203.0.113.1", 3, 1)]), Some(home2));
+        assert_eq!(pick_hop(&[hop("203.0.113.1", 2, 0)]), None);
+    }
+
     /// Sends real probes beside the gateway pinger, whose replies must keep arriving:
     /// `cargo test ipv4_path_live -- --ignored --nocapture`.
     #[test]
@@ -545,7 +594,7 @@ mod tests {
         let route = crate::net::default_route().unwrap();
         let p = crate::ping::Pinger::start(route.gateway.into(), 0.5).unwrap();
         let from = Instant::now();
-        let v = ipv4_path(&route.iface, route.gateway);
+        let Ipv4Path { record: v, hop } = ipv4_path(&route.iface, route.gateway);
         let to = Instant::now() - Duration::from_millis(500);
         let (answered, lost) = p.sent_between(from, to);
         println!(
@@ -553,6 +602,20 @@ mod tests {
             answered.len()
         );
         assert!(answered.len() > lost * 9);
+
+        let Some(hop) = hop else { return };
+        let from = Instant::now();
+        p.set_side(Some(hop.addr));
+        std::thread::sleep(Duration::from_secs(9));
+        let (answered, lost) = p.sent_between(from, Instant::now() - Duration::from_millis(500));
+        let side = p.side_settled(from, Duration::from_millis(500));
+        let side_lost = side.iter().filter(|x| x.1.is_none()).count();
+        println!(
+            "beside the hop: gateway {} answered, {lost} lost; hop {} sent, {side_lost} lost",
+            answered.len(),
+            side.len()
+        );
+        assert!(answered.len() > lost * 9 && side.len() > side_lost * 2);
     }
 
     const WIFI: &str = "\

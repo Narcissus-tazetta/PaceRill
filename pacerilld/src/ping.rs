@@ -2,7 +2,7 @@ use socket2::{Domain, Protocol, Socket, Type};
 use std::collections::VecDeque;
 use std::io;
 use std::mem::MaybeUninit;
-use std::net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV6};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 
 const INTERVAL: Duration = Duration::from_millis(100);
 const KEEP: Duration = Duration::from_secs(10);
+/// The side address (`Pinger::set_side`) gets one ping for this many regular ones.
+const SIDE_EVERY: u32 = 5;
 
 #[derive(Clone, Copy)]
 struct Sample {
@@ -33,7 +35,16 @@ pub struct Pinger {
     quantile: f64,
     ident: u16,
     seq: Arc<AtomicU16>,
+    side: Arc<Mutex<Option<Side>>>,
     threads: Vec<JoinHandle<()>>,
+}
+
+/// A second address pinged through the same socket, because a second socket would take the replies
+/// the signal is made of (see `Pinger`).
+struct Side {
+    addr: IpAddr,
+    dst: socket2::SockAddr,
+    samples: Mutex<VecDeque<Sample>>,
 }
 
 pub struct Window {
@@ -64,10 +75,12 @@ impl Pinger {
         let stop = Arc::new(AtomicBool::new(false));
         let ident = (std::process::id() & 0xffff) as u16;
         let seq = Arc::new(AtomicU16::new(0));
+        let side = Arc::new(Mutex::new(None::<Side>));
         let dst: socket2::SockAddr = SocketAddr::new(dst, 0).into();
 
         let recv = {
-            let (sock, samples, stop) = (sock.clone(), samples.clone(), stop.clone());
+            let (sock, samples, stop, side) =
+                (sock.clone(), samples.clone(), stop.clone(), side.clone());
             thread::spawn(move || {
                 let mut buf = [MaybeUninit::<u8>::uninit(); 1024];
                 let mut failures = 0u32;
@@ -102,27 +115,34 @@ impl Pinger {
                     let Some(seq) = echo_reply_seq(&d, v6, ident) else {
                         continue;
                     };
-                    let mut s = samples.lock().unwrap();
-                    if let Some(x) = s.iter_mut().rev().find(|x| x.seq == seq && x.rtt.is_none()) {
-                        x.rtt = Some(now - x.sent);
+                    if !note_reply(&samples, seq, now)
+                        && let Some(side) = &*side.lock().unwrap()
+                    {
+                        note_reply(&side.samples, seq, now);
                     }
                 }
             })
         };
 
         let send = {
-            let (sock, samples, stop, seq, dst) = (
+            let (sock, samples, stop, seq, dst, side) = (
                 sock.clone(),
                 samples.clone(),
                 stop.clone(),
                 seq.clone(),
                 dst.clone(),
+                side.clone(),
             );
             thread::spawn(move || {
                 let start = Instant::now();
                 let mut n: u32 = 0;
                 while !stop.load(Ordering::Relaxed) {
                     send_one(&sock, &dst, &samples, v6, ident, &seq);
+                    if n.is_multiple_of(SIDE_EVERY)
+                        && let Some(s) = &*side.lock().unwrap()
+                    {
+                        send_one(&sock, &s.dst, &s.samples, v6, ident, &seq);
+                    }
                     n += 1;
                     let next = start + INTERVAL * n;
                     thread::sleep(next.saturating_duration_since(Instant::now()));
@@ -139,8 +159,30 @@ impl Pinger {
             quantile,
             ident,
             seq,
+            side,
             threads: vec![recv, send],
         })
+    }
+
+    /// Pings `addr` too, less often, or stops doing so. It never counts towards the signal.
+    pub fn set_side(&self, addr: Option<Ipv4Addr>) {
+        let addr = addr.map(IpAddr::V4);
+        let mut s = self.side.lock().unwrap();
+        if s.as_ref().map(|s| s.addr) != addr {
+            *s = addr.map(|addr| Side {
+                addr,
+                dst: SocketAddr::new(addr, 0).into(),
+                samples: Mutex::default(),
+            });
+        }
+    }
+
+    /// `settled`, for the side address.
+    pub fn side_settled(&self, after: Instant, settle: Duration) -> Vec<(Instant, Option<f64>)> {
+        match &*self.side.lock().unwrap() {
+            Some(s) => settled(&s.samples, after, settle),
+            None => Vec::new(),
+        }
     }
 
     /// One extra echo request now, between the regular 100 ms ones (for short probes).
@@ -172,12 +214,7 @@ impl Pinger {
     /// Pings sent after `after` and at least `settle` ago (late replies count as answered until
     /// then), oldest first, as (sent, RTT ms or None if unanswered).
     pub fn settled(&self, after: Instant, settle: Duration) -> Vec<(Instant, Option<f64>)> {
-        let until = Instant::now() - settle;
-        let s = self.samples.lock().unwrap();
-        s.iter()
-            .filter(|x| x.sent > after && x.sent <= until)
-            .map(|x| (x.sent, x.rtt.map(|r| r.as_secs_f64() * 1000.0)))
-            .collect()
+        settled(&self.samples, after, settle)
     }
 
     /// Pings sent between `from` and `to` ago. A ping still unanswered counts as `lost_ms`: when
@@ -222,6 +259,29 @@ impl Drop for Pinger {
             t.join().expect("pinger thread panicked");
         }
     }
+}
+
+fn settled(
+    samples: &Mutex<VecDeque<Sample>>,
+    after: Instant,
+    settle: Duration,
+) -> Vec<(Instant, Option<f64>)> {
+    let until = Instant::now() - settle;
+    let s = samples.lock().unwrap();
+    s.iter()
+        .filter(|x| x.sent > after && x.sent <= until)
+        .map(|x| (x.sent, x.rtt.map(|r| r.as_secs_f64() * 1000.0)))
+        .collect()
+}
+
+/// False when no ping of `samples` waits for this reply.
+fn note_reply(samples: &Mutex<VecDeque<Sample>>, seq: u16, now: Instant) -> bool {
+    let mut s = samples.lock().unwrap();
+    let Some(x) = s.iter_mut().rev().find(|x| x.seq == seq && x.rtt.is_none()) else {
+        return false;
+    };
+    x.rtt = Some(now - x.sent);
+    true
 }
 
 fn send_one(
