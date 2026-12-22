@@ -14,7 +14,18 @@ final class UpdateService: NSObject, SPUUpdaterDelegate {
         super.init()
         if isAvailable {
             controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil)
+            turnOnAutomaticInstallOnce()
         }
+    }
+
+    // SUAutomaticallyUpdate in Info.plist does not reach those who already answered Sparkle's
+    // permission prompt: their saved value wins. Marked done even when Sparkle ignores the change
+    // (checks declined or not yet asked), so that a later choice is never overwritten.
+    private func turnOnAutomaticInstallOnce() {
+        let key = "automaticInstallTurnedOn"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        controller?.updater.automaticallyDownloadsUpdates = true
+        UserDefaults.standard.set(true, forKey: key)
     }
 
     func checkForUpdates() {

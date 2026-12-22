@@ -98,6 +98,9 @@ if [[ -n "$VERSION" ]]; then
   "$PB" -c "Set :CFBundleVersion $BUILD_NUMBER" "$PLIST"
   "$PB" -c "Add :SUFeedURL string $FEED_URL" "$PLIST"
   "$PB" -c "Add :SUPublicEDKey string $PUBLIC_KEY" "$PLIST"
+  # A default only: Sparkle's permission prompt shows its box ticked, and a value the user
+  # has already saved wins.
+  "$PB" -c "Add :SUAutomaticallyUpdate bool true" "$PLIST"
 fi
 
 # Ad-hoc signatures, inside out (no --deep on the app). Sparkle carries XPC services and
